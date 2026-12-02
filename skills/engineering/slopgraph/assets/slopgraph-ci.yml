@@ -1,0 +1,99 @@
+# slopgraph CI: copy to .github/workflows/slopgraph.yml
+# Assumes the skill is committed at .claude/skills/slopgraph/ (see references/ci.md).
+#
+#   gate   - deterministic graph diff on every push and PR; blocks on new cycles / new duplicates.
+#   review - one Claude pass per PR that grills the findings and posts a single comment; never blocks.
+
+name: slopgraph
+
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: slopgraph-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # base ref + churn history
+
+      - name: Pick the base to diff against
+        id: base
+        run: |
+          ZERO=0000000000000000000000000000000000000000
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "ref=origin/${{ github.base_ref }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "$ZERO" ]; then
+            echo "ref=${{ github.event.before }}" >> "$GITHUB_OUTPUT"   # per-commit: diff against the previous push
+          else
+            echo "ref=origin/${{ github.event.repository.default_branch }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: slopgraph diff (exit 1 on blocking regressions)
+        run: python3 .claude/skills/slopgraph/scripts/slopgraph.py diff . --base-ref "${{ steps.base.outputs.ref }}"
+
+      - name: Job summary
+        if: always()
+        run: cat .slopgraph/delta.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slopgraph-${{ github.sha }}
+          path: |
+            .slopgraph/delta.md
+            .slopgraph/delta.json
+            .slopgraph/graph.json
+          if-no-files-found: ignore
+
+  review:
+    needs: gate
+    # Run even when the gate failed: explaining a blocking finding is the point.
+    # Once per PR (not per push), same-repo branches only (forks get no secrets), never on drafts.
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["opened","reopened","ready_for_review"]'), github.event.action)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            /slopgraph Review pull request #${{ github.event.pull_request.number }} in diff mode against origin/${{ github.base_ref }}.
+            Run the diff yourself, grill every blocking finding and every lead in the changed files, and write the
+            PR-comment report (under 300 words, blocking findings first, real vs false positive for each) to
+            .slopgraph/review.md. Do not run `accept`; list suggested accept commands instead.
+          claude_args: |
+            --max-turns 30
+            --allowedTools "Bash(python3:*),Bash(git:*),Read,Grep,Glob,Write,Edit"
+
+      - name: Post or update the review comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s .slopgraph/review.md ] || exit 0
+          PR=${{ github.event.pull_request.number }}
+          gh pr comment "$PR" --body-file .slopgraph/review.md --edit-last 2>/dev/null \
+            || gh pr comment "$PR" --body-file .slopgraph/review.md
