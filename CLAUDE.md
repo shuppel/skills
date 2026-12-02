@@ -13,6 +13,8 @@ Skills authored on claude.ai are imported by copying the whole synced folder unc
 
 Skills written directly in this repo (not imported), such as `prd-graph`, are edited here.
 
+`slopgraph` is the one imported skill whose `scripts/` are now maintained in this repo: they were refined here with `code-like-art`, and its `SKILL.md` is still the imported copy. A plain re-import from claude.ai would overwrite the refined scripts, so re-upload them to claude.ai first, or re-import only `SKILL.md`.
+
 Every skill must appear in three places, and `python3 scripts/check-skills.py` fails if any is missing or stale:
 
 - the top-level `README.md`, linked to its `SKILL.md`
