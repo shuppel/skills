@@ -50,6 +50,7 @@ Skills that make visual and motion work.
 General workflow tools, not tied to code or to a domain.
 
 - **[grill-me-mega-mode](./skills/productivity/grill-me-mega-mode/SKILL.md)**: Exhaustive interrogation of a problem. Builds a coverage map, asks in rounds, and holds all advice until every dimension is covered or you call it.
+- **[apply-rubric](./skills/productivity/apply-rubric/SKILL.md)**: Grade work on an F to S tier rubric, then revise and re-grade until it reaches a target tier. Works for code, writing, design, PRDs or anything else, and writes a new rubric when none fits.
 
 ### Product
 
@@ -58,9 +59,19 @@ Skills for deciding what to build.
 - **[shopideas](./skills/product/shopideas/SKILL.md)**: Shop for feature ideas on a token budget you choose. Explores many different concepts, iterates privately against best-in-class products, and returns wireframes or a clickable prototype of the finalists.
 - **[prd-graph](./skills/product/prd-graph/SKILL.md)**: Write a PRD as a problem statement, summary, shall and should requirements, and open questions, then render it as an interactive requirements graph in one self-contained HTML file. A standard-library Python script does the rendering.
 
+### Rubrics
+
+Not skills: reference material that the [apply-rubric](./skills/productivity/apply-rubric/SKILL.md) skill grades work against. Each rubric describes what F, D, C, B, A and S look like for every criterion, so the work can be graded, and then improved until it climbs. See [`rubrics/`](./rubrics/README.md) for how they are built.
+
+- **[general](./rubrics/general.md)**: Any work product no other rubric covers, and the fallback when none fits.
+- **[code](./rubrics/code.md)**: Code, from a diff to a module: correctness, verification, design, readability, robustness, fit with the codebase.
+- **[writing](./rubrics/writing.md)**: Prose such as essays, emails, READMEs and reports.
+- **[design](./rubrics/design.md)**: Interfaces, pages, slides and graphics: task fit, hierarchy, usability, accessibility, visual craft, character.
+- **[prd](./rubrics/prd.md)**: Product requirements documents: problem clarity, requirement quality, coverage, honesty about unknowns, traceability.
+
 ## Adding a skill
 
-See [CLAUDE.md](./CLAUDE.md) for where a skill goes and what has to be updated. After any change, run:
+See [CLAUDE.md](./CLAUDE.md) for where a skill or a rubric goes and what has to be updated. After any change, run:
 
 ```bash
 python3 scripts/check-skills.py
