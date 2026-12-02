@@ -1,6 +1,6 @@
 ---
 name: apply-rubric
-description: Grade work against an F to S tier rubric and keep revising it until it reaches a target tier. Use when the user asks to grade, score, rate or tier something, to review work against a rubric or quality bar, to "make this an A" or "S tier", or to keep improving or push work further, whether it is code, writing, design, a PRD or anything else. Uses the rubrics in the repo's rubrics folder and writes a new rubric when none fits.
+description: Grade work against an F to S tier rubric and keep revising it until it reaches a target tier. Use when the user asks to grade, score, rate or tier something, to review work against a rubric or quality bar, to "make this an A" or "S tier", or to keep improving or push work further, whether it is code, writing, design, a PRD or anything else. Uses the rubrics in the repo's rubrics folder, and hands off to create-rubric when none fits.
 ---
 
 # Apply a rubric
@@ -33,7 +33,7 @@ A tier descriptor is an anchor, not a checklist. Take the best-fitting tier, and
 1. `rubrics/` in the working directory (the user's own rubrics win).
 2. `SKILL_DIR/../../../rubrics`, this repo's starter set. Resolve symlinks first (`readlink -f`). It is there when this skill is installed as a plugin or linked from the repo, and absent when only this one folder was copied.
 
-The starter set is `general`, `code`, `writing`, `design` and `prd`. When the work spans two, grade against each and report the lower tier as the overall one. When none fits, use `general`; when there is no rubric folder at all, write one (section 5).
+The starter set is `general`, `code`, `writing`, `design` and `prd`. When the work spans two, grade against each and report the lower tier as the overall one. When none fits, use `general`. When the user wants a rubric of their own, or the work needs criteria no starter has, use the [create-rubric](../create-rubric/SKILL.md) skill (section 5).
 
 **Adapt, don't rewrite.** You may drop a criterion that does not apply (say why), add up to two criteria taken from the user's brief (acceptance criteria, house style, a length limit), and re-mark which criteria are `core`. Say what you changed in one line. Never adapt in order to make grading easier.
 
@@ -102,13 +102,8 @@ Keep the best version. If a round lowers the overall tier, revert it.
 
 Lead with the result: "Took the README from C to A in three rounds" or "B overall, held back by clarity". Then the final scorecard, the trajectory with one line per round, and where the work is (a path or link). Say what is still below target and what it would take. Do not paste the history of every round.
 
-## 5. Writing a rubric
+## 5. When no rubric fits
 
-When none fits and the domain is clear, write one without asking. Copy `assets/rubric-template.md` and follow these rules:
+Use the [create-rubric](../create-rubric/SKILL.md) skill. It picks the criteria, writes a descriptor for every tier, tests that the tiers can be told apart, and saves the rubric in `rubrics/`.
 
-- Four to six criteria. Mark one to three as `(core)`: the ones where failure makes the work pointless. Zero to three gates, and only for things that make work unusable however good the rest is.
-- Every criterion has all six descriptors, S to F. Each must differ from its neighbours by something you could point at in the work, not only by an adjective. Describe observable qualities, and use "for example" cues rather than hard numbers unless the domain has real thresholds.
-- F means it fails the purpose. S means more than "no faults": name the quality that makes it stand out.
-- Give each criterion an `Evidence` line saying how to check it, and finish with a short Climbing section.
-
-If the rubric is only for this task, put it inline in the first scorecard. If it should be kept, save it as `rubrics/<name>.md` in the repo, then link it from `rubrics/README.md` and the top-level `README.md` and run `python3 scripts/check-skills.py`.
+If create-rubric is not installed, write a rubric in the shape of the starter ones: four to six criteria with one to three marked `(core)`, a descriptor for each tier S to F in every criterion that differs from its neighbours by something you could point at in the work, an `Evidence` line for each, and zero to three gates. If it is only for this task, put it inline in the first scorecard.

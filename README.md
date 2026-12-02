@@ -50,7 +50,8 @@ Skills that make visual and motion work.
 General workflow tools, not tied to code or to a domain.
 
 - **[grill-me-mega-mode](./skills/productivity/grill-me-mega-mode/SKILL.md)**: Exhaustive interrogation of a problem. Builds a coverage map, asks in rounds, and holds all advice until every dimension is covered or you call it.
-- **[apply-rubric](./skills/productivity/apply-rubric/SKILL.md)**: Grade work on an F to S tier rubric, then revise and re-grade until it reaches a target tier. Works for code, writing, design, PRDs or anything else, and writes a new rubric when none fits.
+- **[apply-rubric](./skills/productivity/apply-rubric/SKILL.md)**: Grade work on an F to S tier rubric, then revise and re-grade until it reaches a target tier. Works for code, writing, design, PRDs or anything else.
+- **[create-rubric](./skills/productivity/create-rubric/SKILL.md)**: Write a new F to S tier rubric for any kind of work. Picks the criteria, writes a descriptor for every tier, tests that the tiers can be told apart, and saves it in `rubrics/`.
 
 ### Product
 
@@ -61,7 +62,7 @@ Skills for deciding what to build.
 
 ### Rubrics
 
-Not skills: reference material that the [apply-rubric](./skills/productivity/apply-rubric/SKILL.md) skill grades work against. Each rubric describes what F, D, C, B, A and S look like for every criterion, so the work can be graded, and then improved until it climbs. See [`rubrics/`](./rubrics/README.md) for how they are built.
+Not skills: reference material that [apply-rubric](./skills/productivity/apply-rubric/SKILL.md) grades work against and [create-rubric](./skills/productivity/create-rubric/SKILL.md) writes more of. Each rubric describes what F, D, C, B, A and S look like for every criterion, so the work can be graded, and then improved until it climbs. See [`rubrics/`](./rubrics/README.md) for how they are built.
 
 - **[general](./rubrics/general.md)**: Any work product no other rubric covers, and the fallback when none fits.
 - **[code](./rubrics/code.md)**: Code, from a diff to a module: correctness, verification, design, readability, robustness, fit with the codebase.

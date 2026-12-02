@@ -1,6 +1,6 @@
 # Rubrics
 
-A rubric says what good looks like for one kind of work, on six tiers from F to S, so that a person or a model can say where a piece of work stands, what holds it back, and what to change next. Rubrics are not skills. They are reference material that the [apply-rubric](../skills/productivity/apply-rubric/SKILL.md) skill reads: it grades the work against a rubric, then revises and re-grades until the work reaches a target tier.
+A rubric says what good looks like for one kind of work, on six tiers from F to S, so that a person or a model can say where a piece of work stands, what holds it back, and what to change next. Rubrics are not skills. They are reference material that two skills work with: [apply-rubric](../skills/productivity/apply-rubric/SKILL.md) grades work against a rubric, then revises and re-grades until the work reaches a target tier, and [create-rubric](../skills/productivity/create-rubric/SKILL.md) writes new rubrics.
 
 ## The tiers
 
@@ -45,7 +45,9 @@ The overall tier is the median criterion tier. It cannot exceed the weakest core
 
 ## Writing a new rubric
 
-Copy [`rubric-template.md`](../skills/productivity/apply-rubric/assets/rubric-template.md) to `rubrics/<name>.md` and fill it in. The rules for writing good descriptors are in the apply-rubric skill, section 5. Then add the rubric to the list above and to the top-level [README](../README.md), and run:
+Use the [create-rubric](../skills/productivity/create-rubric/SKILL.md) skill: "Write a rubric for research briefs." It asks only for what is missing (the kind of work, who it is for, what the best version looks like), then picks four to six criteria, writes a descriptor for every tier, tests that the tiers can be told apart on sample work, saves the file here, and registers it.
+
+To write one by hand, copy [`rubric-template.md`](../skills/productivity/create-rubric/assets/rubric-template.md) to `rubrics/<name>.md`. The skill's [guide to descriptors](../skills/productivity/create-rubric/references/descriptors.md) shows weak and strong examples. Then add the rubric to the list above and to the top-level [README](../README.md), and run:
 
 ```bash
 python3 scripts/check-skills.py
