@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 from itertools import combinations
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,33 +72,61 @@ SILENCERS = ('dead_code', 'unused', 'unused_imports', 'unused_variables', 'unuse
              'unreachable_code', 'unused_assignments')
 PLATFORM = re.compile(r'(^|[/_.])(unix|windows|wasi|wasm|linux|macos|apple|bsd|android|ios|emscripten|mocked|loom|stub|native|fallback|sys|imp)([/_.]|$)')
 SWALLOW_KEYS = ('unwrap', 'expect', 'let_underscore', 'ok_discard', 'stub')
+# Fixed heuristics (the ones a repo might reasonably tune live in DEFAULT_CONFIG).
+MAX_COMMIT_FILES = 12     # a bigger commit (rename, reformat) says little about which files belong together
+MAX_SHARED_SHINGLE = 60   # a token shingle in more functions than this is boilerplate, not evidence of copying
+MAX_WRAPPER_CHAIN = 6     # stop following a wrapper chain after this many hops
+HOTSPOT_MIN_LOC = 80      # smaller files are not worth a hotspot lead
+SWALLOW_MIN = 5           # fewer swallowed errors than this in a file is noise
+NEW_FN_MAX_CC = 15        # a new function more complex than this is flagged in diffs
+CC_JUMP = 5               # an existing function gaining this much complexity is flagged
+FAN_OUT_JUMP = 3          # a file gaining this many dependencies is flagged
 
 
 # ------------------------------------------------------------------ utils
+
+def read_json(path):
+    with open(path, encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def write_json(path, data):
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=1, default=list)
+
 
 def load_config(repo):
     cfg = dict(DEFAULT_CONFIG)
     p = os.path.join(repo, '.slopgraph', 'config.json')
     if os.path.exists(p):
-        with open(p) as fh:
-            cfg.update(json.load(fh))
+        cfg.update(read_json(p))
     return cfg
 
 
 def load_accepted(repo):
     p = os.path.join(repo, '.slopgraph', 'accepted.json')
-    if os.path.exists(p):
-        with open(p) as fh:
-            return json.load(fh)
-    return []
+    return read_json(p) if os.path.exists(p) else []
 
 
-def git(repo, *args, check=False):
+def git(repo, *args):
+    """Run a git command; return its stdout, or None if git is missing or the command failed."""
     try:
-        r = subprocess.run(['git', '-C', repo, *args], capture_output=True, text=True, check=check)
+        r = subprocess.run(['git', '-C', repo, *args], capture_output=True, text=True)
         return r.stdout if r.returncode == 0 else None
     except FileNotFoundError:
         return None
+
+
+def is_silencer(name):
+    return name in SILENCERS or name.startswith('unused')
+
+
+def silencer_count(allow):
+    return sum(n for name, n in allow.items() if is_silencer(name))
+
+
+def swallow_count(counts):
+    return sum(counts.get(k, 0) for k in SWALLOW_KEYS)
 
 
 def pct_rank(d):
@@ -180,7 +208,7 @@ def git_history(repo, months, src_files):
     def flush(files):
         fs = sorted(set(f for f in files if f in src_files))
         churn.update(fs)
-        if 2 <= len(fs) <= 12:
+        if 2 <= len(fs) <= MAX_COMMIT_FILES:
             pairs.update(combinations(fs, 2))
 
     for line in out.splitlines():
@@ -247,93 +275,99 @@ def short(p, n=2):
     return '/'.join(p.split('/')[-n:])
 
 
-def scan(repo, cfg, accepted=None, with_git=True):
-    repo = os.path.abspath(repo)
-    adapter = next((a for a in ADAPTERS if a.detect(repo)), None)
-    if adapter is None:
-        sys.exit('slopgraph: no supported language found in %s (supported: Rust; TypeScript/Python adapters planned)' % repo)
-    ir = adapter.build(repo, cfg)
-    files = {f['path']: f for f in ir['files']}
-    src = {p for p, f in files.items() if not f['is_test']}
-    fns = [f for f in ir['fns']]
-    src_fns = [f for f in fns if not f['is_test']]
+class ModuleGraph:
+    """Dependencies between source files, and between the subsystems they form."""
 
-    head = (git(repo, 'rev-parse', '--short', 'HEAD') or '').strip() or 'worktree'
-    churn = pairs = None
-    commits = 0
-    if with_git:
-        churn, pairs, commits = git_history(repo, cfg['churn_months'], src)
+    def __init__(self, files, src, ir_edges):
+        self.edges, self.edge_lines = {}, {}
+        for e in ir_edges:
+            if e['src'] in src and e['dst'] in src:
+                self.edges[(e['src'], e['dst'])] = e['refs']
+                self.edge_lines[(e['src'], e['dst'])] = e.get('lines') or []
+        self.fan_in, self.fan_out = Counter(), Counter()
+        for (u, v) in self.edges:
+            self.fan_out[u] += 1
+            self.fan_in[v] += 1
+        self.mod = {p: files[p]['module'] for p in src}
+        # cycle edges ignore parent->child (a parent re-exporting its children is containment, not coupling)
+        self.cyc_edges = {(u, v): w for (u, v), w in self.edges.items()
+                          if not is_ancestor(self.mod[u], self.mod[v]) and self.mod[u] != self.mod[v]}
+        adj = defaultdict(set)
+        for (u, v) in self.cyc_edges:
+            adj[u].add(v)
+        self.file_sccs = tarjan(sorted(src), adj)
 
-    # ---- per-file metrics
-    by_file = defaultdict(list)
-    for f in src_fns:
-        by_file[f['file']].append(f)
-    for p in src:
-        fl = by_file.get(p, [])
-        f = files[p]
-        f['n_fns'] = len(fl)
-        f['sum_cc'] = sum(x['cc'] - 1 for x in fl)
-        f['max_cc'] = max((x['cc'] for x in fl), default=0)
-        f['max_len'] = max((x['len'] for x in fl), default=0)
-        sw = Counter()
-        for x in fl:
-            sw.update(x['swallow'])
-        f['swallow'] = dict(sw)
-        f['churn'] = churn.get(p, 0) if churn is not None else None
+        self.sub_of = {p: subsystem(self.mod[p]) for p in src}
+        self.sub_edges = Counter()
+        for (u, v), w in self.edges.items():
+            su, sv = self.sub_of[u], self.sub_of[v]
+            if su != sv and not is_ancestor(su, sv):
+                self.sub_edges[(su, sv)] += w
+        self.sub_nodes = sorted(set(self.sub_of.values()))
+        sadj = defaultdict(set)
+        for (u, v) in self.sub_edges:
+            sadj[u].add(v)
+        self.sub_sccs = tarjan(self.sub_nodes, sadj)
+        self.sub_loc = Counter()
+        for p in src:
+            self.sub_loc[self.sub_of[p]] += files[p]['loc']
+        self.sub_in, self.sub_out = Counter(), Counter()
+        for (u, v) in self.sub_edges:
+            self.sub_out[u] += 1
+            self.sub_in[v] += 1
 
-    # ---- module graph (src only)
-    edges, edge_lines = {}, {}
-    for e in ir['edges']:
-        if e['src'] in src and e['dst'] in src:
-            edges[(e['src'], e['dst'])] = e['refs']
-            edge_lines[(e['src'], e['dst'])] = e.get('lines') or []
-    fan_in, fan_out = Counter(), Counter()
-    for (u, v) in edges:
-        fan_out[u] += 1
-        fan_in[v] += 1
-    for p in src:
-        files[p]['fan_in'] = fan_in.get(p, 0)
-        files[p]['fan_out'] = fan_out.get(p, 0)
-    mod = {p: files[p]['module'] for p in src}
-    # cycle edges ignore parent->child (a parent re-exporting its children is containment, not coupling)
-    cyc_edges = {(u, v): w for (u, v), w in edges.items() if not is_ancestor(mod[u], mod[v]) and mod[u] != mod[v]}
-    adj = defaultdict(set)
-    for (u, v) in cyc_edges:
-        adj[u].add(v)
-    file_sccs = tarjan(sorted(src), adj)
 
-    # subsystem level
-    sub_of = {p: subsystem(mod[p]) for p in src}
-    sub_edges = Counter()
-    for (u, v), w in edges.items():
-        su, sv = sub_of[u], sub_of[v]
-        if su != sv and not is_ancestor(su, sv):
-            sub_edges[(su, sv)] += w
-    sub_nodes = sorted(set(sub_of.values()))
-    sadj = defaultdict(set)
-    for (u, v) in sub_edges:
-        sadj[u].add(v)
-    sub_sccs = tarjan(sub_nodes, sadj)
-    sub_loc = Counter()
-    for p in src:
-        sub_loc[sub_of[p]] += files[p]['loc']
-    sub_in, sub_out = Counter(), Counter()
-    for (u, v) in sub_edges:
-        sub_out[u] += 1
-        sub_in[v] += 1
+class Facts:
+    """What the lead detectors read: the IR, per-file metrics, the module graph and git history."""
 
-    leads = []
+    def __init__(self, ir, cfg, src, churn, pairs):
+        self.ir, self.cfg, self.src, self.churn, self.pairs = ir, cfg, src, churn, pairs
+        self.files = {f['path']: f for f in ir['files']}
+        self.fns = ir['fns']
+        self.src_fns = [fn for fn in self.fns if not fn['is_test']]
+        self.by_file = defaultdict(list)
+        for fn in self.src_fns:
+            self.by_file[fn['file']].append(fn)
+        for p in src:
+            info = self.files[p]
+            fns = self.by_file.get(p, [])
+            info['n_fns'] = len(fns)
+            info['sum_cc'] = sum(fn['cc'] - 1 for fn in fns)
+            info['max_cc'] = max((fn['cc'] for fn in fns), default=0)
+            info['max_len'] = max((fn['len'] for fn in fns), default=0)
+            swallowed = Counter()
+            for fn in fns:
+                swallowed.update(fn['swallow'])
+            info['swallow'] = dict(swallowed)
+            info['churn'] = churn.get(p, 0) if churn is not None else None
 
-    def add_lead(kind, key, title, where, evidence, defense, question, score):
-        leads.append(dict(id=lead_id(kind, key), kind=kind, tier=KIND_TIER[kind], key=key, title=title,
-                          where=where, evidence=evidence, defense=defense, question=question, score=round(score, 4)))
+        self.graph = ModuleGraph(self.files, src, ir['edges'])
+        for p in src:
+            self.files[p]['fan_in'] = self.graph.fan_in.get(p, 0)
+            self.files[p]['fan_out'] = self.graph.fan_out.get(p, 0)
 
-    def floc(p, line=1, end=None):
-        return dict(file=p, line=line, end=end)
+        # same (file, owner, name) defined more than once = cfg/feature variants of one function
+        self.variants = Counter((fn['file'], fn['owner'], fn['name']) for fn in self.src_fns)
 
-    # CYC: subsystem cycles
-    for comp in sub_sccs:
-        back, order, inner = feedback_edges(comp, sub_edges)
+
+def make_lead(kind, key, title, where, evidence, defense, question, score):
+    return dict(id=lead_id(kind, key), kind=kind, tier=KIND_TIER[kind], key=key, title=title,
+                where=where, evidence=evidence, defense=defense, question=question, score=round(score, 4))
+
+
+def cite(p, line=1, end=None):
+    return dict(file=p, line=line, end=end)
+
+
+def leaf(module):
+    return module.split('::')[-1]
+
+
+def cycle_leads(facts):
+    """CYC: subsystem cycles."""
+    graph = facts.graph
+    for comp in graph.sub_sccs:
+        back, order, inner = feedback_edges(comp, graph.sub_edges)
         pos = {n: i for i, n in enumerate(order)}
         floor = len(order) * 2 // 3
         # A foundation (bottom third of the layering) reaching up is the suspicious kind of back edge;
@@ -341,31 +375,35 @@ def scan(repo, cfg, accepted=None, with_git=True):
         found = [(u, v, w) for u, v, w in back if pos[u] >= floor]
         rest = [(u, v, w) for u, v, w in back if pos[u] < floor]
         where = []
-        for (u, v, w) in (found + rest)[:4]:
-            fe = sorted(((a, b, n) for (a, b), n in edges.items() if sub_of[a] == u and sub_of[b] == v), key=lambda x: x[2])
-            for a, b, n in fe[:1]:
-                ln = edge_lines.get((a, b)) or [1]
+        for (u, v, _) in (found + rest)[:4]:
+            fe = sorted(((a, b, n) for (a, b), n in graph.edges.items()
+                         if graph.sub_of[a] == u and graph.sub_of[b] == v), key=lambda x: x[2])
+            if fe:
+                a, b, n = fe[0]
+                ln = graph.edge_lines.get((a, b)) or [1]
                 where.append(dict(file=a, line=max(1, ln[0] - 1), end=ln[-1] + 1, note='%s -> %s (%d refs)' % (short(a), short(b), n)))
         total = sum(inner.values())
         cut = sum(w for _, _, w in back)
-        nm = lambda x: x.split('::')[-1]
         evidence = '%d subsystems, %d cross refs. Layering (top->bottom): %s. Back edges: %d (%d refs). Foundations reaching up: %s. Other cheapest: %s' % (
-            len(comp), total, ' > '.join(nm(c) for c in order), len(back), cut,
-            ', '.join('%s->%s (%d)' % (nm(u), nm(v), w) for u, v, w in found[:5]) or 'none',
-            ', '.join('%s->%s (%d)' % (nm(u), nm(v), w) for u, v, w in rest[:3]) or 'none')
+            len(comp), total, ' > '.join(leaf(c) for c in order), len(back), cut,
+            ', '.join('%s->%s (%d)' % (leaf(u), leaf(v), w) for u, v, w in found[:5]) or 'none',
+            ', '.join('%s->%s (%d)' % (leaf(u), leaf(v), w) for u, v, w in rest[:3]) or 'none')
         top_in = sum(w for u, v, w in back if pos[v] == 0)
         defense = ('%d of %d back-edge refs point into %s (the top layer): consistent with a plug-in/driver design' % (
-            top_in, cut, nm(order[0]))) if len(order) >= 4 and cut and top_in * 2 >= cut else None
-        add_lead('CYC', '|'.join(comp), 'Subsystem cycle: ' + ', '.join(nm(c) for c in comp),
-                 where, evidence, defense,
-                 'Do the foundation modules really need to reach up (move that code up, or move the shared type down), and are the other back edges intended?',
-                 len(comp) * 10 + total / 100.0)
+            top_in, cut, leaf(order[0]))) if len(order) >= 4 and cut and top_in * 2 >= cut else None
+        yield make_lead('CYC', '|'.join(comp), 'Subsystem cycle: ' + ', '.join(leaf(c) for c in comp),
+                        where, evidence, defense,
+                        'Do the foundation modules really need to reach up (move that code up, or move the shared type down), and are the other back edges intended?',
+                        len(comp) * 10 + total / 100.0)
 
-    # SCC: file cycles
-    for comp in file_sccs:
-        back, order, inner = feedback_edges(comp, cyc_edges)
+
+def file_cycle_leads(facts):
+    """SCC: file cycles."""
+    graph = facts.graph
+    for comp in graph.file_sccs:
+        back, order, inner = feedback_edges(comp, graph.cyc_edges)
         same_dir = len(set(os.path.dirname(c) for c in comp)) == 1
-        sibling_only = len(set(mod[c].rsplit('::', 1)[0] for c in comp)) == 1
+        sibling_only = len(set(graph.mod[c].rsplit('::', 1)[0] for c in comp)) == 1
         defense = []
         if sibling_only:
             defense.append('all members are siblings in one module (tight but local)')
@@ -373,18 +411,24 @@ def scan(repo, cfg, accepted=None, with_git=True):
             defense.append('every back edge is 1-2 refs (likely type imports; cheap to untangle)')
         where = []
         for u, v, w in back[:3]:
-            ln = edge_lines.get((u, v)) or [1]
+            ln = graph.edge_lines.get((u, v)) or [1]
             where.append(dict(file=u, line=max(1, ln[0] - 1), end=ln[-1] + 1, note='%s -> %s (%d refs)' % (short(u), short(v), w)))
-        add_lead('SCC', '|'.join(comp), 'File cycle (%d files)%s' % (len(comp), ' in ' + os.path.dirname(comp[0]) if same_dir else ''),
-                 where,
-                 '%d files, %d edges; breaks with %d back edges (%d refs), cheapest: %s' % (
-                     len(comp), len(inner), len(back), sum(w for _, _, w in back),
-                     ', '.join('%s->%s (%d)' % (short(u), short(v), w) for u, v, w in back[:3])),
-                 '; '.join(defense) or None,
-                 'Which back edge is a real upward dependency, and where should that code live instead?',
-                 len(comp) + len(inner) / 10.0 + (0 if sibling_only else 5))
+        yield make_lead('SCC', '|'.join(comp), 'File cycle (%d files)%s' % (len(comp), ' in ' + os.path.dirname(comp[0]) if same_dir else ''),
+                        where,
+                        '%d files, %d edges; breaks with %d back edges (%d refs), cheapest: %s' % (
+                            len(comp), len(inner), len(back), sum(w for _, _, w in back),
+                            ', '.join('%s->%s (%d)' % (short(u), short(v), w) for u, v, w in back[:3])),
+                        '; '.join(defense) or None,
+                        'Which back edge is a real upward dependency, and where should that code live instead?',
+                        len(comp) + len(inner) / 10.0 + (0 if sibling_only else 5))
 
-    # HUB / HOT
+
+Ranks = namedtuple('Ranks', 'fan_in fan_out loc churn')
+
+
+def rank_files(facts):
+    """Percentile-rank each source file within the repo and record its rank and hotspot score."""
+    files, src, churn = facts.files, facts.src, facts.churn
     p_in = pct_rank({p: files[p]['fan_in'] for p in src})
     p_out = pct_rank({p: files[p]['fan_out'] for p in src})
     p_loc = pct_rank({p: files[p]['loc'] for p in src})
@@ -392,63 +436,88 @@ def scan(repo, cfg, accepted=None, with_git=True):
     p_fan = pct_rank({p: files[p]['fan_in'] + files[p]['fan_out'] for p in src})
     p_ch = pct_rank({p: files[p]['churn'] for p in src}) if churn is not None else None
     for p in src:
-        f = files[p]
-        f['pct'] = dict(loc=round(p_loc[p], 2), cc=round(p_cc[p], 2), fan=round(p_fan[p], 2),
-                        churn=round(p_ch[p], 2) if p_ch else None)
-        if p_in[p] >= 0.9 and p_out[p] >= 0.9 and p_loc[p] >= 0.75 and f['fan_in'] >= 5 and f['fan_out'] >= 5:
-            add_lead('HUB', p, 'God-module candidate: ' + p, [floc(p)],
-                     'fan-in %d (p%d), fan-out %d (p%d), %d LOC' % (f['fan_in'], p_in[p] * 100, f['fan_out'], p_out[p] * 100, f['loc']),
-                     None,
-                     'Does this file do several jobs that could be split along its dependency clusters?',
-                     p_in[p] * p_out[p] * p_loc[p])
+        info = files[p]
+        info['pct'] = dict(loc=round(p_loc[p], 2), cc=round(p_cc[p], 2), fan=round(p_fan[p], 2),
+                           churn=round(p_ch[p], 2) if p_ch else None)
         base = (p_cc[p] + p_fan[p] + p_loc[p]) / 3
-        score = base * (p_ch[p] if p_ch else 1.0)
-        f['hotspot'] = round(score, 4)
-    hot = sorted(src, key=lambda p: -files[p]['hotspot'])
-    for p in hot[:max(cfg['per_kind'] * 2, 10)]:
-        f = files[p]
-        if f['loc'] < 80:
+        info['hotspot'] = round(base * (p_ch[p] if p_ch else 1.0), 4)
+    return Ranks(p_in, p_out, p_loc, p_ch)
+
+
+def hub_leads(facts, ranks):
+    """HUB: god-module candidates."""
+    files = facts.files
+    for p in facts.src:
+        info = files[p]
+        if ranks.fan_in[p] >= 0.9 and ranks.fan_out[p] >= 0.9 and ranks.loc[p] >= 0.75 and info['fan_in'] >= 5 and info['fan_out'] >= 5:
+            yield make_lead('HUB', p, 'God-module candidate: ' + p, [cite(p)],
+                            'fan-in %d (p%d), fan-out %d (p%d), %d LOC' % (
+                                info['fan_in'], ranks.fan_in[p] * 100, info['fan_out'], ranks.fan_out[p] * 100, info['loc']),
+                            None,
+                            'Does this file do several jobs that could be split along its dependency clusters?',
+                            ranks.fan_in[p] * ranks.fan_out[p] * ranks.loc[p])
+
+
+def hotspot_leads(facts, ranks):
+    """HOT: large, branchy, well-connected files that also churn."""
+    files, by_file = facts.files, facts.by_file
+    hot = sorted(facts.src, key=lambda p: -files[p]['hotspot'])
+    for p in hot[:max(facts.cfg['per_kind'] * 2, 10)]:
+        info = files[p]
+        if info['loc'] < HOTSPOT_MIN_LOC:
             continue
-        top_fn = max(by_file.get(p, []), key=lambda x: x['cc'], default=None)
+        top_fn = max(by_file.get(p, []), key=lambda fn: fn['cc'], default=None)
         ev = '%d LOC, churn %s, fan %d in/%d out, sum cc %d' % (
-            f['loc'], ('%d commits (p%d)' % (f['churn'], p_ch[p] * 100)) if p_ch else 'n/a', f['fan_in'], f['fan_out'], f['sum_cc'])
-        where = [floc(p)]
+            info['loc'], ('%d commits (p%d)' % (info['churn'], ranks.churn[p] * 100)) if ranks.churn else 'n/a',
+            info['fan_in'], info['fan_out'], info['sum_cc'])
+        where = [cite(p)]
         if top_fn:
             ev += '; worst fn %s cc %d, %d lines' % (top_fn['name'], top_fn['cc'], top_fn['len'])
-            where = [floc(p, top_fn['line'], top_fn['end'])]
-        add_lead('HOT', p, 'Hotspot: ' + p, where, ev,
-                 None,
-                 'Is change here getting harder (long branchy fns, many collaborators), or is it just busy?', f['hotspot'])
+            where = [cite(p, top_fn['line'], top_fn['end'])]
+        yield make_lead('HOT', p, 'Hotspot: ' + p, where, ev,
+                        None,
+                        'Is change here getting harder (long branchy fns, many collaborators), or is it just busy?', info['hotspot'])
 
-    # CPX: complex functions
-    cc_vals = sorted(f['cc'] for f in src_fns)
+
+def complex_functions(src_fns):
+    """The functions at or above the repo's 95th-percentile complexity (and at least 10), and that percentile."""
+    cc_vals = sorted(fn['cc'] for fn in src_fns)
     p95 = cc_vals[int(len(cc_vals) * 0.95)] if cc_vals else 0
-    cpx = [f for f in src_fns if f['cc'] >= max(p95, 10)]
-    for f in cpx:
-        boost = 1 + files[f['file']]['hotspot']
-        add_lead('CPX', f['id'], 'Complex fn: %s' % f['id'].split('/')[-1], [floc(f['file'], f['line'], f['end'])],
-                 'cc %d (repo p95 = %d), %d lines, nesting %d' % (f['cc'], p95, f['len'], f['depth']),
-                 None,
-                 'Can this be split into named steps, or is the branching essential state-machine logic?',
-                 f['cc'] * boost)
+    return [fn for fn in src_fns if fn['cc'] >= max(p95, 10)], p95
 
-    # CHG: hidden coupling (co-change without a static edge)
-    if pairs:
-        for (a, b), n in pairs.items():
-            if n < cfg['cochange_min']:
-                continue
-            ratio = n / max(1, min(churn[a], churn[b]))
-            if ratio < 0.5 or (a, b) in edges or (b, a) in edges:
-                continue
-            add_lead('CHG', a + '|' + b, 'Hidden coupling: %s + %s' % (short(a, 3), short(b, 3)),
-                     [floc(a), floc(b)],
-                     'changed together in %d commits (%.0f%% of the less-churned file), no direct import' % (n, ratio * 100),
-                     None,
-                     'Is there a shared concept here that should be one module or one interface?', n * ratio)
 
-    # DUP: near-duplicate clusters
-    clusters = find_dups(src_fns, cfg)
-    fn_index = {f['id']: f for f in src_fns}
+def complexity_leads(facts, cpx, p95):
+    """CPX: complex functions."""
+    for fn in cpx:
+        boost = 1 + facts.files[fn['file']]['hotspot']
+        yield make_lead('CPX', fn['id'], 'Complex fn: %s' % fn['id'].split('/')[-1], [cite(fn['file'], fn['line'], fn['end'])],
+                        'cc %d (repo p95 = %d), %d lines, nesting %d' % (fn['cc'], p95, fn['len'], fn['depth']),
+                        None,
+                        'Can this be split into named steps, or is the branching essential state-machine logic?',
+                        fn['cc'] * boost)
+
+
+def cochange_leads(facts):
+    """CHG: hidden coupling (co-change without a static edge)."""
+    if not facts.pairs:
+        return
+    edges, churn = facts.graph.edges, facts.churn
+    for (a, b), n in facts.pairs.items():
+        if n < facts.cfg['cochange_min']:
+            continue
+        ratio = n / max(1, min(churn[a], churn[b]))
+        if ratio < 0.5 or (a, b) in edges or (b, a) in edges:
+            continue
+        yield make_lead('CHG', a + '|' + b, 'Hidden coupling: %s + %s' % (short(a, 3), short(b, 3)),
+                        [cite(a), cite(b)],
+                        'changed together in %d commits (%.0f%% of the less-churned file), no direct import' % (n, ratio * 100),
+                        None,
+                        'Is there a shared concept here that should be one module or one interface?', n * ratio)
+
+
+def duplicate_leads(facts, clusters):
+    """DUP: near-duplicate clusters."""
+    fn_index = {fn['id']: fn for fn in facts.src_fns}
     for c in clusters:
         mem = c['members']
         ms = [fn_index[m] for m in mem]
@@ -458,38 +527,35 @@ def scan(repo, cfg, accepted=None, with_git=True):
         defense = []
         if len(names) == 1 and len(traits) == 1 and None not in traits:
             defense.append('every member implements %s::%s for a different type (trait boilerplate; a macro or default method may fit)' % (next(iter(traits)), next(iter(names))))
-        if len(names) == 1 and len(set(m['owner'] for m in ms)) == 1 and len(mfiles) > 1 and all(PLATFORM.search(f) for f in mfiles):
+        if len(names) == 1 and len(set(m['owner'] for m in ms)) == 1 and len(mfiles) > 1 and all(PLATFORM.search(path) for path in mfiles):
             defense.append('same fn in platform-specific files: likely per-target alternatives')
         if len(set(m['file'].split('/')[0] for m in ms)) > 1:
             defense.append('members span crates; sharing may need a new dependency')
         co = 0
-        if pairs:
+        if facts.pairs:
             for a, b in combinations(mfiles, 2):
-                co = max(co, pairs.get((a, b), 0))
+                co = max(co, facts.pairs.get((a, b), 0))
         c['defense'] = defense
-        add_lead('DUP', '|'.join(mem), 'Near-duplicate x%d: %s' % (len(ms), ', '.join(sorted(names))[:80]),
-                 [floc(m['file'], m['line'], m['end']) for m in ms[:4]],
-                 '%d fns, similarity %.0f%%%s, %d tokens each (avg)%s' % (
-                     len(ms), c['sim'] * 100, ' (identical after renaming locals)' if c['exact'] else '',
-                     sum(m['ntok'] for m in ms) // len(ms),
-                     ('; member files changed together in %d commits (fixes already land twice)' % co) if co >= 2 else ''),
-                 '; '.join(defense) or None,
-                 'Is this the same logic written twice (extract it), or do the differences matter?',
-                 c['score'] * (1 + min(co, 10) / 5.0))
+        yield make_lead('DUP', '|'.join(mem), 'Near-duplicate x%d: %s' % (len(ms), ', '.join(sorted(names))[:80]),
+                        [cite(m['file'], m['line'], m['end']) for m in ms[:4]],
+                        '%d fns, similarity %.0f%%%s, %d tokens each (avg)%s' % (
+                            len(ms), c['sim'] * 100, ' (identical after renaming locals)' if c['exact'] else '',
+                            sum(m['ntok'] for m in ms) // len(ms),
+                            ('; member files changed together in %d commits (fixes already land twice)' % co) if co >= 2 else ''),
+                        '; '.join(defense) or None,
+                        'Is this the same logic written twice (extract it), or do the differences matter?',
+                        c['score'] * (1 + min(co, 10) / 5.0))
 
-    # same (file, owner, name) defined more than once = cfg/feature variants of one function
-    variants = Counter((f['file'], f['owner'], f['name']) for f in src_fns)
 
-    # WRP: wrappers and wrapper chains
-    wr = {f['id']: f for f in src_fns if f['wrapper']}
-    wr_kinds = Counter(f['wrapper']['kind'] for f in wr.values())
+def wrapper_leads(facts, wr):
+    """WRP: wrapper chains, then single pass-through wrappers."""
     by_name = defaultdict(list)
-    for f in wr.values():
-        by_name[f['name']].append(f)
-    name_count = Counter(f['name'] for f in src_fns)
+    for fn in wr.values():
+        by_name[fn['name']].append(fn)
+    name_count = Counter(fn['name'] for fn in facts.src_fns)
     chains = []
-    for f in wr.values():
-        chain, cur, seen = [f], f, {f['id']}
+    for fn in wr.values():
+        chain, cur, seen = [fn], fn, {fn['id']}
         while True:
             nxt = [g for g in by_name.get(cur['wrapper']['callee'], []) if g['id'] not in seen]
             if len(nxt) != 1 or name_count[cur['wrapper']['callee']] != 1:
@@ -497,7 +563,7 @@ def scan(repo, cfg, accepted=None, with_git=True):
             cur = nxt[0]
             chain.append(cur)
             seen.add(cur['id'])
-            if len(chain) > 6:
+            if len(chain) > MAX_WRAPPER_CHAIN:
                 break
         if len(chain) >= 2:
             chains.append(chain)
@@ -506,39 +572,42 @@ def scan(repo, cfg, accepted=None, with_git=True):
         if ch[0]['id'] in chained:
             continue
         chained.update(x['id'] for x in ch)
-        add_lead('WRP', ch[0]['id'], 'Wrapper chain (%d hops): %s' % (len(ch), ' -> '.join(x['name'] for x in ch) + ' -> ' + ch[-1]['wrapper']['callee']),
-                 [floc(x['file'], x['line'], x['end']) for x in ch[:4]],
-                 'each hop only forwards the same arguments',
-                 None,
-                 'Does any hop add a contract (visibility, feature gate, docs, type change), or can callers call the end directly?',
-                 10 + len(ch))
-    for f in wr.values():
-        w = f['wrapper']
-        if f['id'] in chained or w['kind'] not in ('alias', 'self_alias'):
+        yield make_lead('WRP', ch[0]['id'], 'Wrapper chain (%d hops): %s' % (len(ch), ' -> '.join(x['name'] for x in ch) + ' -> ' + ch[-1]['wrapper']['callee']),
+                        [cite(x['file'], x['line'], x['end']) for x in ch[:4]],
+                        'each hop only forwards the same arguments',
+                        None,
+                        'Does any hop add a contract (visibility, feature gate, docs, type change), or can callers call the end directly?',
+                        10 + len(ch))
+    for fn in wr.values():
+        w = fn['wrapper']
+        if fn['id'] in chained or w['kind'] not in ('alias', 'self_alias'):
             continue
         defense = []
-        if f['vis'] == 'pub':
+        if fn['vis'] == 'pub':
             defense.append('public API alias (renames or narrows a deeper API)')
-        if any('inline' in a for a in f['attrs']):
+        if any('inline' in a for a in fn['attrs']):
             defense.append('#[inline] suggests a deliberate thin shim')
-        if any(a.startswith('cfg') for a in f['attrs']):
+        if any(a.startswith('cfg') for a in fn['attrs']):
             defense.append('cfg-gated shim')
-        nv = variants[(f['file'], f['owner'], f['name'])]
+        nv = facts.variants[(fn['file'], fn['owner'], fn['name'])]
         if nv > 1:
             defense.append('%d same-name variants in this file: likely a feature-gated seam (real impl vs stub)' % nv)
-        add_lead('WRP', f['id'], 'Pass-through: %s -> %s%s' % (f['name'], w['receiver'], w['callee']),
-                 [floc(f['file'], f['line'], f['end'])],
-                 '%s forwards all %d params unchanged to %s%s' % (f['name'], w['nargs'], w['receiver'], w['callee']),
-                 '; '.join(defense) or None,
-                 'Does this layer earn its keep, or should callers use the target directly?',
-                 (2 if f['vis'] != 'pub' else 1) + (0.5 if not defense else 0))
+        yield make_lead('WRP', fn['id'], 'Pass-through: %s -> %s%s' % (fn['name'], w['receiver'], w['callee']),
+                        [cite(fn['file'], fn['line'], fn['end'])],
+                        '%s forwards all %d params unchanged to %s%s' % (fn['name'], w['nargs'], w['receiver'], w['callee']),
+                        '; '.join(defense) or None,
+                        'Does this layer earn its keep, or should callers use the target directly?',
+                        (2 if fn['vis'] != 'pub' else 1) + (0.5 if not defense else 0))
 
-    # TRT: single-impl / zero-impl traits
+
+def trait_leads(facts):
+    """TRT: single-impl traits; DEAD: traits nothing implements."""
+    ir, files = facts.ir, facts.files
     tdefs = defaultdict(list)
     for t in ir['traits']:
         if not t['is_test']:
             tdefs[t['name']].append(t)
-    impls = defaultdict(lambda: Counter())
+    impls = defaultdict(Counter)
     for im in ir['impls']:
         k = 'blanket' if im['blanket'] else ('test' if im['is_test'] else 'src')
         impls[im['trait']][k] += 1
@@ -566,29 +635,33 @@ def scan(repo, cfg, accepted=None, with_git=True):
                 defense.append('public trait in a library: downstream crates may implement it')
             if c['test']:
                 defense.append('%d test impl(s): a test seam' % c['test'])
-            add_lead('TRT', t['file'] + '::' + name, 'Single-impl trait: %s (only %s)' % (name, im['type']),
-                     [floc(t['file'], t['line']), floc(im['file'], im['line'])],
-                     '1 non-test impl, %d test impls, ~%d other mentions' % (c['test'], max(uses, 0)),
-                     '; '.join(defense) or None,
-                     'Is this abstraction used polymorphically anywhere, or is it ceremony around one type?',
-                     3 - (1 if defense else 0))
+            yield make_lead('TRT', t['file'] + '::' + name, 'Single-impl trait: %s (only %s)' % (name, im['type']),
+                            [cite(t['file'], t['line']), cite(im['file'], im['line'])],
+                            '1 non-test impl, %d test impls, ~%d other mentions' % (c['test'], max(uses, 0)),
+                            '; '.join(defense) or None,
+                            'Is this abstraction used polymorphically anywhere, or is it ceremony around one type?',
+                            3 - (1 if defense else 0))
         elif c['src'] == 0 and c['test'] == 0 and uses <= 0:
-            add_lead('DEAD', t['file'] + '::trait::' + name, 'Unimplemented trait: ' + name, [floc(t['file'], t['line'])],
-                     'no impls and no other mentions in the workspace',
-                     'public trait in a library: may be for downstream users' if (t['vis'] == 'pub' and crate_lib) else None,
-                     'Is anything meant to implement this, or is it leftover scaffolding?', 3)
+            yield make_lead('DEAD', t['file'] + '::trait::' + name, 'Unimplemented trait: ' + name, [cite(t['file'], t['line'])],
+                            'no impls and no other mentions in the workspace',
+                            'public trait in a library: may be for downstream users' if (t['vis'] == 'pub' and crate_lib) else None,
+                            'Is anything meant to implement this, or is it leftover scaffolding?', 3)
 
-    # DEAD: unreferenced items
+
+def unreferenced_leads(facts):
+    """DEAD: functions and items whose name appears nowhere else in the workspace."""
+    ir, files, src = facts.ir, facts.files, facts.src
+    idc = Counter(ir['ident_counts'])
     doc = Counter(ir['doc_ident_counts'])
-    defs = Counter(f['name'] for f in fns) + Counter(i['name'] for i in ir['items']) + Counter(t['name'] for t in ir['traits'])
+    defs = Counter(fn['name'] for fn in facts.fns) + Counter(i['name'] for i in ir['items']) + Counter(t['name'] for t in ir['traits'])
     skip_attrs = ('no_mangle', 'export_name', 'proc_macro', 'test', 'bench', 'ctor', 'wasm_bindgen', 'link_section', 'used')
     cands = []
-    for f in src_fns:
-        if f['trait'] or f['in_trait_def'] or f['name'] in ('main', 'new', 'drop', 'default', 'fmt'):
+    for fn in facts.src_fns:
+        if fn['trait'] or fn['in_trait_def'] or fn['name'] in ('main', 'new', 'drop', 'default', 'fmt'):
             continue
-        if any(a.split(' ')[0] in skip_attrs or a.startswith('proc_macro') for a in f['attrs']):
+        if any(a.split(' ')[0] in skip_attrs or a.startswith('proc_macro') for a in fn['attrs']):
             continue
-        cands.append(('fn', f['name'], f['file'], f['line'], f['end'], f['vis'], f['attrs']))
+        cands.append(('fn', fn['name'], fn['file'], fn['line'], fn['end'], fn['vis'], fn['attrs']))
     for it in ir['items']:
         if it['is_test']:
             continue
@@ -604,7 +677,7 @@ def scan(repo, cfg, accepted=None, with_git=True):
         lib = files[p]['kind'] == 'lib'
         public = vis == 'pub'
         allowed = any('dead_code' in a for a in attrs)
-        file_sil = sorted(k for k in files[p].get('allow_file', {}) if k in SILENCERS or k.startswith('unused'))
+        file_sil = sorted(k for k in files[p].get('allow_file', {}) if is_silencer(k))
         notes = []
         if allowed:
             notes.append('#[allow(dead_code)] sits on the item itself')
@@ -613,76 +686,124 @@ def scan(repo, cfg, accepted=None, with_git=True):
         defense = []
         if public and lib:
             defense.append('public item in a library crate: may be external API (though no docs/tests/examples mention it)')
-        if kind == 'fn' and variants[(p, None, name)] > 1:
+        if kind == 'fn' and facts.variants[(p, None, name)] > 1:
             defense.append('several cfg variants of this fn exist; it may be used only in some feature combinations')
-        add_lead('DEAD', '%s::%s::%s' % (p, kind, name), 'Unreferenced %s: %s' % (kind, name), [floc(p, line, end)],
-                 '%s %s `%s` has no other mention anywhere in the workspace (code, tests, docs)%s' % (
-                     vis or 'private', kind, name, ('; ' + '; '.join(notes)) if notes else ''),
-                 '; '.join(defense) or None,
-                 'Is this dead, or reached by a path the name count cannot see (macro, FFI, reflection, external user)?',
-                 (2 if not public else 1) + (1 if allowed or (file_sil and not public) else 0))
-    for p in sorted(files):
-        f = files[p]
-        if f['kind'] == 'orphan' and not f['is_test']:
-            add_lead('ORPH', p, 'Orphan file: ' + p, [floc(p)],
-                     'not reachable from any crate root via mod/include; it may never be compiled',
-                     None,
-                     'Is this file compiled at all? If not, delete it or wire it in.', 2)
+        yield make_lead('DEAD', '%s::%s::%s' % (p, kind, name), 'Unreferenced %s: %s' % (kind, name), [cite(p, line, end)],
+                        '%s %s `%s` has no other mention anywhere in the workspace (code, tests, docs)%s' % (
+                            vis or 'private', kind, name, ('; ' + '; '.join(notes)) if notes else ''),
+                        '; '.join(defense) or None,
+                        'Is this dead, or reached by a path the name count cannot see (macro, FFI, reflection, external user)?',
+                        (2 if not public else 1) + (1 if allowed or (file_sil and not public) else 0))
 
-    # SWL: error swallowing / panics density
-    sw_total = {p: sum(files[p]['swallow'].get(k, 0) for k in SWALLOW_KEYS) for p in src}
-    sw_density = {p: sw_total[p] * 1000.0 / max(files[p]['loc'], 1) for p in src}
-    p_sw = pct_rank(sw_density)
-    for p in sorted(src, key=lambda p: -sw_total[p] * p_sw[p])[:cfg['per_kind'] * 2]:
-        if sw_total[p] < 5:
+
+def orphan_leads(facts):
+    """ORPH: files no crate root reaches."""
+    for p in sorted(facts.files):
+        info = facts.files[p]
+        if info['kind'] == 'orphan' and not info['is_test']:
+            yield make_lead('ORPH', p, 'Orphan file: ' + p, [cite(p)],
+                            'not reachable from any crate root via mod/include; it may never be compiled',
+                            None,
+                            'Is this file compiled at all? If not, delete it or wire it in.', 2)
+
+
+def swallow_leads(facts, swallowed):
+    """SWL: error swallowing and panics, by count and by density."""
+    files, by_file = facts.files, facts.by_file
+    density = {p: swallowed[p] * 1000.0 / max(files[p]['loc'], 1) for p in facts.src}
+    p_sw = pct_rank(density)
+    for p in sorted(facts.src, key=lambda p: -swallowed[p] * p_sw[p])[:facts.cfg['per_kind'] * 2]:
+        if swallowed[p] < SWALLOW_MIN:
             continue
         s = files[p]['swallow']
-        top = sorted(by_file.get(p, []), key=lambda f: -sum(f['swallow'].get(k, 0) for k in SWALLOW_KEYS))[:2]
+        top = sorted(by_file.get(p, []), key=lambda fn: -swallow_count(fn['swallow']))[:2]
         lock = s.get('lock_unwrap', 0)
         defense = []
         if lock and lock * 2 >= s.get('unwrap', 0):
             defense.append('%d of %d unwraps are on lock()/read()/write() (poison convention)' % (lock, s.get('unwrap', 0)))
-        add_lead('SWL', p, 'Error swallowing / panics: ' + p, [floc(p, f['line'], f['end']) for f in top],
-                 ', '.join('%s %d' % (k, s[k]) for k in SWALLOW_KEYS + ('lock_unwrap',) if s.get(k)) +
-                 ' (%.1f per kLOC, p%d)' % (sw_density[p], p_sw[p] * 100),
-                 '; '.join(defense) or None,
-                 'Which of these can actually fail at runtime, and what should happen when they do?',
-                 sw_total[p] * p_sw[p])
+        yield make_lead('SWL', p, 'Error swallowing / panics: ' + p, [cite(p, fn['line'], fn['end']) for fn in top],
+                        ', '.join('%s %d' % (k, s[k]) for k in SWALLOW_KEYS + ('lock_unwrap',) if s.get(k)) +
+                        ' (%.1f per kLOC, p%d)' % (density[p], p_sw[p] * 100),
+                        '; '.join(defense) or None,
+                        'Which of these can actually fail at runtime, and what should happen when they do?',
+                        swallowed[p] * p_sw[p])
 
-    # ALW: lint silencers
-    for p in src:
-        a = files[p]['allow']
-        n = sum(v for k, v in a.items() if k in SILENCERS or k.startswith('unused'))
-        if n >= cfg['allow_min']:
-            add_lead('ALW', p, 'Lint silencers: ' + p, [floc(p)],
-                     ', '.join('allow(%s) x%d' % (k, v) for k, v in sorted(a.items()) if k in SILENCERS or k.startswith('unused')),
-                     None,
-                     'Is each silencer covering a real cfg combination, or hiding code nobody uses?', n)
 
-    # suppressions
+def silencer_leads(facts):
+    """ALW: lint silencers."""
+    for p in facts.src:
+        allow = facts.files[p]['allow']
+        n = silencer_count(allow)
+        if n >= facts.cfg['allow_min']:
+            yield make_lead('ALW', p, 'Lint silencers: ' + p, [cite(p)],
+                            ', '.join('allow(%s) x%d' % (k, v) for k, v in sorted(allow.items()) if is_silencer(k)),
+                            None,
+                            'Is each silencer covering a real cfg combination, or hiding code nobody uses?', n)
+
+
+def scan(repo, cfg, accepted=None, with_git=True):
+    repo = os.path.abspath(repo)
+    adapter = next((a for a in ADAPTERS if a.detect(repo)), None)
+    if adapter is None:
+        sys.exit('slopgraph: no supported language found in %s (supported: Rust; TypeScript/Python adapters planned)' % repo)
+    ir = adapter.build(repo, cfg)
+    src = {f['path'] for f in ir['files'] if not f['is_test']}
+
+    head = (git(repo, 'rev-parse', '--short', 'HEAD') or '').strip() or 'worktree'
+    churn = pairs = None
+    commits = 0
+    if with_git:
+        churn, pairs, commits = git_history(repo, cfg['churn_months'], src)
+
+    facts = Facts(ir, cfg, src, churn, pairs)
+    files, graph = facts.files, facts.graph
+
+    ranks = rank_files(facts)
+    cpx, p95 = complex_functions(facts.src_fns)
+    clusters = find_dups(facts.src_fns, cfg)
+    wr = {fn['id']: fn for fn in facts.src_fns if fn['wrapper']}
+    wr_kinds = Counter(fn['wrapper']['kind'] for fn in wr.values())
+    swallowed = {p: swallow_count(files[p]['swallow']) for p in src}
+
+    leads = [
+        *cycle_leads(facts),
+        *file_cycle_leads(facts),
+        *hub_leads(facts, ranks),
+        *hotspot_leads(facts, ranks),
+        *complexity_leads(facts, cpx, p95),
+        *cochange_leads(facts),
+        *duplicate_leads(facts, clusters),
+        *wrapper_leads(facts, wr),
+        *trait_leads(facts),
+        *unreferenced_leads(facts),
+        *orphan_leads(facts),
+        *swallow_leads(facts, swallowed),
+        *silencer_leads(facts),
+    ]
+
     acc_keys = {a['key'] for a in (accepted or []) if 'key' in a}
-    suppressed = [l for l in leads if l['key'] in acc_keys]
-    leads = [l for l in leads if l['key'] not in acc_keys]
-    leads.sort(key=lambda l: (KIND_PRIORITY.index(l['kind']), -l['score'], l['id']))
+    suppressed = [lead for lead in leads if lead['key'] in acc_keys]
+    leads = [lead for lead in leads if lead['key'] not in acc_keys]
+    leads.sort(key=lambda lead: (KIND_PRIORITY.index(lead['kind']), -lead['score'], lead['id']))
 
     health = dict(
-        subsystem_cycles=len(sub_sccs), file_cycles=len(file_sccs),
-        largest_file_cycle=max((len(c) for c in file_sccs), default=0),
-        god_modules=sum(1 for l in leads if l['kind'] == 'HUB'),
-        hidden_couplings=sum(1 for l in leads if l['kind'] == 'CHG'),
+        subsystem_cycles=len(graph.sub_sccs), file_cycles=len(graph.file_sccs),
+        largest_file_cycle=max((len(c) for c in graph.file_sccs), default=0),
+        god_modules=sum(1 for lead in leads if lead['kind'] == 'HUB'),
+        hidden_couplings=sum(1 for lead in leads if lead['kind'] == 'CHG'),
         complex_fns=len(cpx),
         dup_clusters=len(clusters), dup_fns=sum(len(c['members']) for c in clusters),
-        wrappers=sum(wr_kinds[k] for k in ('alias', 'self_alias')), wrapper_chains=len([1 for l in leads if l['kind'] == 'WRP' and 'chain' in l['title']]),
+        wrappers=sum(wr_kinds[k] for k in ('alias', 'self_alias')), wrapper_chains=len([1 for lead in leads if lead['kind'] == 'WRP' and 'chain' in lead['title']]),
         trait_delegations=wr_kinds['trait_delegate'], field_delegations=wr_kinds['field_delegate'],
-        single_impl_traits=sum(1 for l in leads if l['kind'] == 'TRT'),
-        unreferenced=sum(1 for l in leads if l['kind'] == 'DEAD'),
-        orphan_files=sum(1 for l in leads if l['kind'] == 'ORPH'),
-        swallow_per_kloc=round(sum(sw_total.values()) * 1000.0 / max(1, sum(files[p]['loc'] for p in src)), 2),
-        silencers=sum(sum(v for k, v in files[p]['allow'].items() if k in SILENCERS or k.startswith('unused')) for p in src),
+        single_impl_traits=sum(1 for lead in leads if lead['kind'] == 'TRT'),
+        unreferenced=sum(1 for lead in leads if lead['kind'] == 'DEAD'),
+        orphan_files=sum(1 for lead in leads if lead['kind'] == 'ORPH'),
+        swallow_per_kloc=round(sum(swallowed.values()) * 1000.0 / max(1, sum(files[p]['loc'] for p in src)), 2),
+        silencers=sum(silencer_count(files[p]['allow']) for p in src),
     )
     summary = dict(
         language=ir['language'], files=len(files), src_files=len(src), loc=sum(files[p]['loc'] for p in src),
-        fns=len(fns), src_fns=len(src_fns), crates=ir['crates'], churn_months=cfg['churn_months'] if churn is not None else None,
+        fns=len(facts.fns), src_fns=len(facts.src_fns), crates=ir['crates'], churn_months=cfg['churn_months'] if churn is not None else None,
         commits_in_window=commits, suppressed=len(suppressed),
     )
     return dict(
@@ -691,15 +812,15 @@ def scan(repo, cfg, accepted=None, with_git=True):
         summary=summary, health=health,
         crate_edges=ir['crate_edges'],
         files=[files[p] for p in sorted(files)],
-        edges=[dict(src=u, dst=v, refs=w, lines=edge_lines.get((u, v), [])) for (u, v), w in sorted(edges.items())],
-        cycle_edges=[[u, v] for (u, v) in sorted(cyc_edges)],
-        subsystems=[dict(name=s, loc=sub_loc[s], fan_in=sub_in[s], fan_out=sub_out[s]) for s in sub_nodes],
-        subsystem_edges=[dict(src=u, dst=v, refs=w) for (u, v), w in sorted(sub_edges.items())],
-        subsystem_cycles=sub_sccs, file_cycles=file_sccs,
+        edges=[dict(src=u, dst=v, refs=w, lines=graph.edge_lines.get((u, v), [])) for (u, v), w in sorted(graph.edges.items())],
+        cycle_edges=[[u, v] for (u, v) in sorted(graph.cyc_edges)],
+        subsystems=[dict(name=s, loc=graph.sub_loc[s], fan_in=graph.sub_in[s], fan_out=graph.sub_out[s]) for s in graph.sub_nodes],
+        subsystem_edges=[dict(src=u, dst=v, refs=w) for (u, v), w in sorted(graph.sub_edges.items())],
+        subsystem_cycles=graph.sub_sccs, file_cycles=graph.file_sccs,
         dup_clusters=clusters,
-        fns=[{k: f[k] for k in ('id', 'file', 'name', 'owner', 'trait', 'vis', 'line', 'end', 'len', 'cc', 'depth',
-                                 'ntok', 'fp', 'wrapper', 'swallow', 'is_test')} for f in fns if not f['is_test']],
-        leads=leads, suppressed=[l['id'] for l in suppressed],
+        fns=[{k: fn[k] for k in ('id', 'file', 'name', 'owner', 'trait', 'vis', 'line', 'end', 'len', 'cc', 'depth',
+                                  'ntok', 'fp', 'wrapper', 'swallow', 'is_test')} for fn in facts.fns if not fn['is_test']],
+        leads=leads, suppressed=[lead['id'] for lead in suppressed],
     )
 
 
@@ -711,8 +832,8 @@ def find_dups(src_fns, cfg):
         for s in f['shingles']:
             post[s].append(i)
     shared = defaultdict(Counter)
-    for s, lst in post.items():
-        if len(lst) < 2 or len(lst) > 60:
+    for lst in post.values():
+        if len(lst) < 2 or len(lst) > MAX_SHARED_SHINGLE:
             continue
         for a, b in combinations(lst, 2):
             shared[a][b] += 1
@@ -742,7 +863,7 @@ def find_dups(src_fns, cfg):
     for (a, b) in pair_sim:
         members[find(a)].update((a, b))
     out = []
-    for root, ms in members.items():
+    for ms in members.values():
         ms = sorted(ms, key=lambda i: cand[i]['id'])
         sims = [s for (a, b), s in pair_sim.items() if a in ms and b in ms]
         sim = sum(sims) / len(sims)
@@ -812,8 +933,8 @@ def render_map(g, baseline=None, per_kind=5):
     out.append('')
     leads = g['leads']
     by_kind = defaultdict(list)
-    for l in leads:
-        by_kind[l['kind']].append(l)
+    for lead in leads:
+        by_kind[lead['kind']].append(lead)
     out.append('## Start here')
     picks = []
     for k in KIND_PRIORITY:
@@ -821,8 +942,8 @@ def render_map(g, baseline=None, per_kind=5):
             picks.append(by_kind[k][0])
         if len(picks) >= 6:
             break
-    for l in picks:
-        out.append('- %s %s' % (l['id'], l['title']))
+    for lead in picks:
+        out.append('- %s %s' % (lead['id'], lead['title']))
     out.append('')
     out.append('## Leads (run `slopgraph.py show <ID>` to print only the cited code)')
     for tier in ('spaghetti', 'slop'):
@@ -832,14 +953,14 @@ def render_map(g, baseline=None, per_kind=5):
                 continue
             ls = by_kind[k]
             out.append('%s (%d) | standing defense: %s' % (k, len(ls), KIND_DEFENSE[k]))
-            for l in ls[:per_kind]:
-                loc = l['where'][0] if l['where'] else None
+            for lead in ls[:per_kind]:
+                loc = lead['where'][0] if lead['where'] else None
                 locs = ('%s:%s' % (loc['file'], loc['line'])) if loc else ''
-                if len(l['where']) > 1:
-                    locs += ' (+%d)' % (len(l['where']) - 1)
-                out.append('- **%s** %s | %s | %s' % (l['id'], l['title'], locs, l['evidence']))
-                if l['defense']:
-                    out.append('  - specific defense: ' + l['defense'])
+                if len(lead['where']) > 1:
+                    locs += ' (+%d)' % (len(lead['where']) - 1)
+                out.append('- **%s** %s | %s | %s' % (lead['id'], lead['title'], locs, lead['evidence']))
+                if lead['defense']:
+                    out.append('  - specific defense: ' + lead['defense'])
             if len(ls) > per_kind:
                 out.append('  - +%d more %s leads in graph.json' % (len(ls) - per_kind, k))
     return '\n'.join(out) + '\n'
@@ -902,14 +1023,14 @@ def diff(base, head, changed=None):
         w = f['wrapper']
         if w and w['kind'] in ('alias', 'self_alias') and not (o and o['wrapper']):
             add('new-wrapper', False, '%s:%d `%s` only forwards to %s%s' % (f['file'], f['line'], f['name'], w['receiver'], w['callee']), [f['file']])
-        sw_new = sum(f['swallow'].get(k, 0) for k in SWALLOW_KEYS)
-        sw_old = sum(o['swallow'].get(k, 0) for k in SWALLOW_KEYS) if o else 0
+        sw_new = swallow_count(f['swallow'])
+        sw_old = swallow_count(o['swallow']) if o else 0
         if sw_new > sw_old:
             add('more-swallowing', False, '%s:%d `%s` %+d unwrap/expect/let _/stub (%d total)' % (
                 f['file'], f['line'], f['name'], sw_new - sw_old, sw_new), [f['file']])
-        if o and f['cc'] >= o['cc'] + 5:
+        if o and f['cc'] >= o['cc'] + CC_JUMP:
             add('complexity-up', False, '%s:%d `%s` cc %d -> %d' % (f['file'], f['line'], f['name'], o['cc'], f['cc']), [f['file']])
-        elif not o and f['cc'] >= 15:
+        elif not o and f['cc'] >= NEW_FN_MAX_CC:
             add('complexity-up', False, '%s:%d new fn `%s` has cc %d' % (f['file'], f['line'], f['name'], f['cc']), [f['file']])
     # file-level
     bfile = {f['path']: f for f in base['files']}
@@ -917,22 +1038,22 @@ def diff(base, head, changed=None):
         if f['is_test'] or not inside(f['path']):
             continue
         o = bfile.get(f['path'])
-        if o and not o['is_test'] and f.get('fan_out', 0) >= o.get('fan_out', 0) + 3:
+        if o and not o['is_test'] and f.get('fan_out', 0) >= o.get('fan_out', 0) + FAN_OUT_JUMP:
             add('coupling-up', False, '%s fan-out %d -> %d' % (f['path'], o['fan_out'], f['fan_out']), [f['path']])
-        ns = sum(v for k, v in f['allow'].items() if k in SILENCERS or k.startswith('unused'))
-        os_ = sum(v for k, v in (o or {}).get('allow', {}).items() if k in SILENCERS or k.startswith('unused'))
+        ns = silencer_count(f['allow'])
+        os_ = silencer_count((o or {}).get('allow', {}))
         if ns > os_:
             add('new-silencer', False, '%s +%d allow(dead_code/unused*)' % (f['path'], ns - os_), [f['path']])
     # lead-level novelties (traits, dead, orphans)
-    b_keys = set(l['key'] for l in base['leads'])
-    for l in head['leads']:
-        if l['kind'] in ('TRT', 'DEAD', 'ORPH') and l['key'] not in b_keys and any(inside(w['file']) for w in l['where']):
-            add({'TRT': 'new-single-impl-trait', 'DEAD': 'new-unreferenced', 'ORPH': 'new-orphan'}[l['kind']], False,
-                '%s %s' % (l['id'], l['title']), [w['file'] for w in l['where']])
+    b_keys = set(lead['key'] for lead in base['leads'])
+    for lead in head['leads']:
+        if lead['kind'] in ('TRT', 'DEAD', 'ORPH') and lead['key'] not in b_keys and any(inside(w['file']) for w in lead['where']):
+            add({'TRT': 'new-single-impl-trait', 'DEAD': 'new-unreferenced', 'ORPH': 'new-orphan'}[lead['kind']], False,
+                '%s %s' % (lead['id'], lead['title']), [w['file'] for w in lead['where']])
     git_only = ('hidden_couplings',) if not base['summary'].get('churn_months') or not head['summary'].get('churn_months') else ()
     hd = {k: (base['health'].get(k), v) for k, v in head['health'].items()
           if base['health'].get(k) != v and k not in git_only}
-    touched = sorted(set(l['id'] for l in head['leads'] if any(inside(w['file']) for w in l['where'])))
+    touched = sorted(set(lead['id'] for lead in head['leads'] if any(inside(w['file']) for w in lead['where'])))
     return dict(base=base['meta']['head'], head=head['meta']['head'], changed=sorted(changed) if changed is not None else None,
                 findings=findings, health_delta=hd, leads_touching_change=touched)
 
@@ -971,9 +1092,22 @@ def outdir(repo, out=None):
     return d
 
 
-def write_json(path, data):
-    with open(path, 'w') as fh:
-        json.dump(data, fh, indent=1, sort_keys=False, default=list)
+def write_text(path, text):
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+
+
+def changed_files(repo, ref):
+    """Paths that differ from ref plus untracked ones (ours excluded); None when git cannot compare."""
+    names = git(repo, 'diff', '--name-only', ref)
+    if names is None:
+        return None
+    untracked = git(repo, 'ls-files', '--others', '--exclude-standard') or ''
+    return {n for n in (names + '\n' + untracked).splitlines() if n and not n.startswith('.slopgraph/')}
+
+
+def find_lead(graph, lead_id):
+    return next((lead for lead in graph['leads'] if lead['id'] == lead_id), None)
 
 
 def cmd_scan(args, init=False):
@@ -984,12 +1118,10 @@ def cmd_scan(args, init=False):
     baseline = None
     bpath = os.path.join(d, 'baseline.json')
     if not init and os.path.exists(bpath):
-        with open(bpath) as fh:
-            baseline = json.load(fh)
+        baseline = read_json(bpath)
     write_json(os.path.join(d, 'graph.json'), g)
     m = render_map(g, baseline, cfg['per_kind'])
-    with open(os.path.join(d, 'map.md'), 'w') as fh:
-        fh.write(m)
+    write_text(os.path.join(d, 'map.md'), m)
     if init:
         write_json(bpath, g)
         cpath = os.path.join(d, 'config.json')
@@ -1010,11 +1142,7 @@ def cmd_diff(args):
     changed = None
     if args.base_ref:
         mb = (git(repo, 'merge-base', args.base_ref, 'HEAD') or '').strip() or args.base_ref
-        names = git(repo, 'diff', '--name-only', mb)
-        changed = set(n for n in (names or '').splitlines() if n)
-        untracked = git(repo, 'ls-files', '--others', '--exclude-standard')
-        changed |= set(n for n in (untracked or '').splitlines() if n)
-        changed = set(n for n in changed if not n.startswith('.slopgraph/'))
+        changed = changed_files(repo, mb)
         tmp = tempfile.mkdtemp(prefix='slopgraph-base-')
         wt = os.path.join(tmp, 'wt')
         try:
@@ -1029,20 +1157,15 @@ def cmd_diff(args):
         bpath = args.baseline or os.path.join(repo, '.slopgraph', 'baseline.json')
         if not os.path.exists(bpath):
             sys.exit('slopgraph: no baseline; run `init` first or pass --base-ref')
-        with open(bpath) as fh:
-            base = json.load(fh)
-        names = git(repo, 'diff', '--name-only', base['meta']['head'])
-        if names is not None:
-            untracked = git(repo, 'ls-files', '--others', '--exclude-standard') or ''
-            changed = set(n for n in (names + '\n' + untracked).splitlines() if n and not n.startswith('.slopgraph/'))
+        base = read_json(bpath)
+        changed = changed_files(repo, base['meta']['head'])
     d = diff(base, head, changed)
     fail_on = args.fail_on.split(',') if args.fail_on else cfg['fail_on']
     md = render_delta(d, fail_on)
     od = outdir(repo, args.out)
     write_json(os.path.join(od, 'delta.json'), d)
     write_json(os.path.join(od, 'graph.json'), head)
-    with open(os.path.join(od, 'delta.md'), 'w') as fh:
-        fh.write(md)
+    write_text(os.path.join(od, 'delta.md'), md)
     sys.stdout.write(md)
     if any(f['kind'] in fail_on for f in d['findings']):
         sys.exit(1)
@@ -1051,9 +1174,7 @@ def cmd_diff(args):
 def cmd_show(args):
     repo = os.path.abspath(args.repo)
     gp = args.graph or os.path.join(repo, '.slopgraph', 'graph.json')
-    with open(gp) as fh:
-        g = json.load(fh)
-    lead = next((l for l in g['leads'] if l['id'] == args.lead_id), None)
+    lead = find_lead(read_json(gp), args.lead_id)
     if not lead:
         sys.exit('slopgraph: lead %s not found in %s' % (args.lead_id, gp))
     print('%s %s\nevidence: %s' % (lead['id'], lead['title'], lead['evidence']))
@@ -1083,9 +1204,7 @@ def cmd_show(args):
 def cmd_accept(args):
     repo = os.path.abspath(args.repo)
     gp = os.path.join(repo, '.slopgraph', 'graph.json')
-    with open(gp) as fh:
-        g = json.load(fh)
-    lead = next((l for l in g['leads'] if l['id'] == args.lead_id), None)
+    lead = find_lead(read_json(gp), args.lead_id)
     if not lead:
         sys.exit('slopgraph: lead %s not found' % args.lead_id)
     acc = load_accepted(repo)
