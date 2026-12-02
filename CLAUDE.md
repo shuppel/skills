@@ -11,6 +11,8 @@ Every skill is a folder `skills/<bucket>/<skill-name>/` holding a `SKILL.md` plu
 
 Skills authored on claude.ai are imported by copying the whole synced folder unchanged. Do not edit an imported `SKILL.md` to fit this repo's conventions; fix it at the source and re-import.
 
+Skills written directly in this repo (not imported), such as `prd-graph`, are edited here.
+
 Every skill must appear in three places, and `python3 scripts/check-skills.py` fails if any is missing or stale:
 
 - the top-level `README.md`, linked to its `SKILL.md`

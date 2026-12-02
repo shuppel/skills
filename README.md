@@ -56,6 +56,7 @@ General workflow tools, not tied to code or to a domain.
 Skills for deciding what to build.
 
 - **[shopideas](./skills/product/shopideas/SKILL.md)**: Shop for feature ideas on a token budget you choose. Explores many different concepts, iterates privately against best-in-class products, and returns wireframes or a clickable prototype of the finalists.
+- **[prd-graph](./skills/product/prd-graph/SKILL.md)**: Write a PRD as a problem statement, summary, shall and should requirements, and open questions, then render it as an interactive requirements graph in one self-contained HTML file. A standard-library Python script does the rendering.
 
 ## Adding a skill
 
