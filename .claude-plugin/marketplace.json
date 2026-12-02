@@ -1,0 +1,23 @@
+{
+  "name": "shuppel",
+  "owner": {
+    "name": "Shupp",
+    "url": "https://github.com/shuppel"
+  },
+  "description": "Shupp's agent skills, as an installable Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "shuppel-skills",
+      "source": "./",
+      "description": "Agent skills for engineering, art and design, productivity, and product work.",
+      "category": "productivity",
+      "keywords": [
+        "skills",
+        "engineering",
+        "design",
+        "productivity",
+        "product"
+      ]
+    }
+  ]
+}

@@ -1,2 +1,71 @@
-# skills
-An eloquent library of skills that I have used and created that provided me last of skills.
+# Skills
+
+An eloquent library of agent skills that I have used and created, organized by what they are for.
+
+Each skill is a folder with a `SKILL.md` (plus any scripts or references it needs). They are small, they work on their own, and you can copy any of them and make it yours.
+
+## Installation
+
+Pick one route per agent. Installing both a plugin and copied files gives you every skill twice.
+
+### Claude Code (plugin, updates itself)
+
+```bash
+claude plugin marketplace add shuppel/skills
+claude plugin install shuppel-skills@shuppel
+```
+
+### Any other agent, or editable files (manual updates)
+
+```bash
+npx skills@latest add shuppel/skills -a <agent>  # omit -a to choose
+```
+
+To update, run `npx skills@latest update`, and re-run `add` to pick up new skills.
+
+### One skill by hand
+
+Copy a skill folder, such as `skills/engineering/slopgraph`, into your agent's skills directory (`~/.claude/skills/` for Claude Code, `~/.agents/skills/` for Codex and other Agent Skills compatible tools). Copy the whole folder: some skills carry scripts and references beside `SKILL.md`.
+
+## Reference
+
+Skills are grouped into four buckets under [`skills/`](./skills). When a skill could fit two, it is filed by what it operates on, not by what it is named after.
+
+### Engineering
+
+Skills for working on code and for keeping an agent honest while it does.
+
+- **[slopgraph](./skills/engineering/slopgraph/SKILL.md)**: Audit a repo or pull request for spaghetti code and AI slop. A zero-dependency script ranks structural leads, then Claude reads only the cited lines and tries to refute each one before reporting it. Rust is supported today.
+- **[code-like-art](./skills/engineering/code-like-art/SKILL.md)**: Review or refine code through four Japanese aesthetic principles: ma, kanso, shibui and mono no aware. Check mode scores and reports, refine mode rewrites while preserving behavior.
+- **[eib2m](./skills/engineering/eib2m/SKILL.md)**: "Explain It Back To Me." A forced seven-section read-back after (or before) an agent does work, grounded in the actual diff, with a simplest-path check that can return OVERBUILT.
+
+### Art & Design
+
+Skills that make visual and motion work.
+
+- **[motion-overlay-studio](./skills/art-design/motion-overlay-studio/SKILL.md)**: Configure a brand once, then make branded transparent video overlays (one-third panels, full-screen, transitions, pop-art, three.js 3D) as WebM or ProRes from a script or transcript. Needs the motion kit zip, which is not stored in this repo.
+
+### Productivity
+
+General workflow tools, not tied to code or to a domain.
+
+- **[grill-me-mega-mode](./skills/productivity/grill-me-mega-mode/SKILL.md)**: Exhaustive interrogation of a problem. Builds a coverage map, asks in rounds, and holds all advice until every dimension is covered or you call it.
+
+### Product
+
+Skills for deciding what to build.
+
+- **[shopideas](./skills/product/shopideas/SKILL.md)**: Shop for feature ideas on a token budget you choose. Explores many different concepts, iterates privately against best-in-class products, and returns wireframes or a clickable prototype of the finalists.
+- **[prd-graph](./skills/product/prd-graph/SKILL.md)**: Write a PRD as a problem statement, summary, shall and should requirements, and open questions, then render it as an interactive requirements graph in one self-contained HTML file. A standard-library Python script does the rendering.
+
+## Adding a skill
+
+See [CLAUDE.md](./CLAUDE.md) for where a skill goes and what has to be updated. After any change, run:
+
+```bash
+python3 scripts/check-skills.py
+```
+
+## License
+
+[MIT](./LICENSE)

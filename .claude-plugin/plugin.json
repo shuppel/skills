@@ -1,0 +1,28 @@
+{
+  "name": "shuppel-skills",
+  "version": "0.1.0",
+  "description": "A library of agent skills I use and have created, organized into engineering, art and design, productivity, and product.",
+  "author": {
+    "name": "Shupp",
+    "url": "https://github.com/shuppel"
+  },
+  "homepage": "https://github.com/shuppel/skills",
+  "repository": "https://github.com/shuppel/skills",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "engineering",
+    "design",
+    "productivity",
+    "product"
+  ],
+  "skills": [
+    "./skills/engineering/code-like-art",
+    "./skills/engineering/eib2m",
+    "./skills/engineering/slopgraph",
+    "./skills/art-design/motion-overlay-studio",
+    "./skills/productivity/grill-me-mega-mode",
+    "./skills/product/prd-graph",
+    "./skills/product/shopideas"
+  ]
+}
