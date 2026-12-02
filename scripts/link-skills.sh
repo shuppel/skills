@@ -13,13 +13,10 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DESTS=("$HOME/.claude/skills" "$HOME/.agents/skills")
 
-names=()
-srcs=()
+skills=()
 while IFS= read -r -d '' skill_md; do
-  src="$(dirname "$skill_md")"
-  names+=("$(basename "$src")")
-  srcs+=("$src")
-done < <(find "$REPO/skills" -name SKILL.md -not -path '*/node_modules/*' -print0)
+  skills+=("$(dirname "$skill_md")")
+done < <(find "$REPO/skills" -name SKILL.md -print0)
 
 for DEST in "${DESTS[@]}"; do
   # If $DEST is a symlink into this repo, the per-skill links would be written
@@ -37,9 +34,8 @@ for DEST in "${DESTS[@]}"; do
 
   mkdir -p "$DEST"
 
-  for i in "${!names[@]}"; do
-    name="${names[$i]}"
-    src="${srcs[$i]}"
+  for src in "${skills[@]}"; do
+    name="$(basename "$src")"
     target="$DEST/$name"
 
     if [ -e "$target" ] && [ ! -L "$target" ]; then
