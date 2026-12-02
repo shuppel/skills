@@ -45,14 +45,16 @@ Then read the files for the mode:
 
 ## Rubric hook
 
-Findings and builds are written to be graded. Every Review finding records its law, evidence and severity, and every Build records its law brief and acceptance checks, so a design rubric can score either without re-deriving them.
+Findings and builds are written to be graded. Every Review finding records its law, evidence and severity, and every Build records its law brief and acceptance checks, so a design rubric can score either without re-deriving them. This skill does not grade itself and has no tier scale of its own.
 
-If the user supplies a design rubric, or the repo's `rubrics/` folder has one for design, use it like this:
+When the user asks for a tier or a target ("grade this", "make it an A"), or supplies a rubric, and the `apply-rubric` skill is available, hand the grading to it with the design rubric (`rubrics/design.md` in the repo's rubrics folder, if present) and give it the work in this form:
 
-- **After Review**: grade the design against the rubric and put the tier beside the findings.
-- **During Build**: grade what you built, name the lowest-scoring criterion, improve it, and grade again. Stop when the target tier is reached or the remaining gap needs a decision from the user, and say which.
+- **After Review**: the findings are the evidence for the grade. Cite them under whichever criteria the rubric has.
+- **During Build**: apply-rubric runs the climb. Each round, fix the lowest-scoring criterion, then re-check the build with steps 2 to 4 of `references/review.md` and against the law brief, so a fix for one criterion cannot quietly break another.
 
-With no rubric, report no tier. Do not invent a tier scale here.
+The laws cover usability, hierarchy and perception. They do not cover accessibility or originality, and they cover visual craft only in part, so a rubric that grades those needs evidence from elsewhere.
+
+If apply-rubric or a rubric is not available, report no tier.
 
 ## What not to do
 
