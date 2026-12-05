@@ -17,6 +17,7 @@ import json
 import re
 import sys
 import textwrap
+from collections import Counter, namedtuple
 from pathlib import Path
 
 ID = r"[A-Z]{1,5}-?\d+(?:\.\d+)*"
@@ -27,6 +28,10 @@ RELATION = re.compile(r"[_*(\[]*\s*\b(depends on|affects)\s*:\s*(.+?)\s*[_*)\]]*
 META = re.compile(r"^\s*(?:[-*]\s+)?\**\s*(area|status|depends on)\s*:\s*\**\s*(.+?)\s*$", re.I)
 MODAL = re.compile(r"\b(shall|should)\b", re.I)
 RESERVED = "program"
+MAX_REQ_CHARS = 240
+
+# A reference such as `core`, `core/FR-1.1` or `FR-1.1`, read by classify().
+Ref = namedtuple("Ref", "kind prd req")
 
 
 # ---------------------------------------------------------------- parsing
@@ -37,15 +42,18 @@ def split_tokens(body):
 
 
 def classify(token):
-    """('x', prd, id) for prd/ID, ('local', id) for ID, ('prd', slug) for a slug."""
+    """Read a reference: 'x' is prd/ID, 'local' an ID in the same PRD, 'prd' a PRD slug.
+
+    The kind is None when the token is none of these.
+    """
     cross = re.fullmatch(rf"({SLUG})/({ID})", token)
     if cross:
-        return "x", cross.group(1), cross.group(2)
+        return Ref("x", cross.group(1), cross.group(2))
     if re.fullmatch(ID, token):
-        return "local", token, None
+        return Ref("local", None, token)
     if re.fullmatch(SLUG, token):
-        return "prd", token, None
-    return None, token, None
+        return Ref("prd", token, None)
+    return Ref(None, None, None)
 
 
 def section_of(heading):
@@ -83,6 +91,12 @@ def parse_item(raw, default_id):
     }
 
 
+def add_part(doc, name, part_id=None):
+    part = {"id": part_id or f"P{len(doc['parts']) + 1}", "name": name, "reqs": []}
+    doc["parts"].append(part)
+    return part
+
+
 def parse_prd(source):
     doc = {"title": None, "meta": {}, "problem": "", "summary": "", "parts": [], "questions": []}
     warnings = []
@@ -111,12 +125,10 @@ def parse_prd(source):
         if heading and section == "requirements":
             name = heading.group(1).strip()
             explicit = re.match(r"^P(\d+)\s*[:.\-–]\s*(.+)$", name)
-            part = {
-                "id": f"P{explicit.group(1)}" if explicit else f"P{len(doc['parts']) + 1}",
-                "name": explicit.group(2) if explicit else name,
-                "reqs": [],
-            }
-            doc["parts"].append(part)
+            if explicit:
+                part = add_part(doc, explicit.group(2), f"P{explicit.group(1)}")
+            else:
+                part = add_part(doc, name)
             current, base = None, None
             continue
 
@@ -129,8 +141,7 @@ def parse_prd(source):
                 base = indent if base is None else base
                 if indent <= base:
                     if section == "requirements" and part is None:
-                        part = {"id": f"P{len(doc['parts']) + 1}", "name": "Requirements", "reqs": []}
-                        doc["parts"].append(part)
+                        part = add_part(doc, "Requirements")
                     current = [bullet.group(3)]
                     items.append((section, part, current))
                 else:
@@ -156,114 +167,144 @@ def parse_prd(source):
 
 # --------------------------------------------------- one PRD's own graph
 
-def build_prd(prd_id, doc, index):
-    """Nodes and edges inside one PRD, plus its links to other PRDs.
+class PrdBuilder:
+    """Builds one PRD's graph, its links to other PRDs, and the errors and warnings found on the way.
 
     index maps every PRD ID to the set of its requirement IDs.
     """
-    nodes, edges, links, errors, warnings = [], [], [], [], []
-    seen = {}
 
-    def add(node):
-        if node["id"] in seen:
-            errors.append(f"duplicate ID {node['id']}")
+    def __init__(self, prd_id, doc, index):
+        self.prd_id, self.doc, self.index = prd_id, doc, index
+        self.nodes, self.edges, self.links = [], [], []
+        self.errors, self.warnings = [], []
+        self.seen = {}
+
+    def build(self):
+        """Return ({nodes, edges}, links, errors, warnings)."""
+        self.add_nodes()
+        self.link_requirements()
+        self.link_questions()
+        for key, label in (("problem", "Problem statement"), ("summary", "Summary")):
+            if not self.doc[key]:
+                self.warnings.append(f"{label} is empty")
+        if not self.doc["parts"]:
+            self.warnings.append("no requirements yet")
+        self.errors.extend(find_cycles(self.edges))
+        unique = []
+        for edge in self.edges:
+            if edge not in unique:
+                unique.append(edge)
+        return {"nodes": self.nodes, "edges": unique}, self.links, self.errors, self.warnings
+
+    def kind_of(self, node_id):
+        return self.seen.get(node_id, {}).get("kind")
+
+    def add(self, node):
+        if node["id"] in self.seen:
+            self.errors.append(f"duplicate ID {node['id']}")
             return
         node["ext"] = {"needs": [], "needed_by": []}
-        seen[node["id"]] = node
-        nodes.append(node)
+        self.seen[node["id"]] = node
+        self.nodes.append(node)
 
-    add({"id": "PRD", "kind": "root", "name": doc["title"], "text": doc["title"]})
-    for part in doc["parts"]:
-        add({"id": part["id"], "kind": "part", "name": part["name"], "text": part["name"]})
-        edges.append({"from": "PRD", "to": part["id"], "kind": "contains"})
-        if not part["reqs"]:
-            warnings.append(f"{part['id']} ({part['name']}) has no requirements")
-        for req in part["reqs"]:
-            modal = {m.lower() for m in MODAL.findall(req["text"])}
-            if not modal:
-                warnings.append(f"{req['id']} has neither shall nor should")
-            elif len(modal) == 2:
-                warnings.append(f"{req['id']} mixes shall and should; split it")
-            if len(req["text"]) > 240:
-                warnings.append(f"{req['id']} is long; it may hold several requirements")
-            if req["auto_id"]:
-                warnings.append(f"requirement without an ID was numbered {req['id']}")
-            add({
-                "id": req["id"], "kind": "req", "part": part["id"], "text": req["text"],
-                "priority": "shall" if "shall" in modal else "should" if modal else None,
-            })
-            edges.append({"from": part["id"], "to": req["id"], "kind": "contains"})
-    for question in doc["questions"]:
-        add({"id": question["id"], "kind": "question", "text": question["text"]})
+    def add_nodes(self):
+        self.add({"id": "PRD", "kind": "root", "name": self.doc["title"], "text": self.doc["title"]})
+        for part in self.doc["parts"]:
+            self.add({"id": part["id"], "kind": "part", "name": part["name"], "text": part["name"]})
+            self.edges.append({"from": "PRD", "to": part["id"], "kind": "contains"})
+            if not part["reqs"]:
+                self.warnings.append(f"{part['id']} ({part['name']}) has no requirements")
+            for req in part["reqs"]:
+                self.add({"id": req["id"], "kind": "req", "part": part["id"], "text": req["text"],
+                          "priority": self.priority_of(req)})
+                self.edges.append({"from": part["id"], "to": req["id"], "kind": "contains"})
+        for question in self.doc["questions"]:
+            self.add({"id": question["id"], "kind": "question", "text": question["text"]})
 
-    def unknown_prd(token):
-        hint = f" (PRD IDs are lowercase file names: {', '.join(sorted(index)[:4])}...)" if index else ""
+    def priority_of(self, req):
+        """Warn about the wording and numbering of a requirement; return 'shall', 'should' or None."""
+        modal = {m.lower() for m in MODAL.findall(req["text"])}
+        if not modal:
+            self.warnings.append(f"{req['id']} has neither shall nor should")
+        elif len(modal) == 2:
+            self.warnings.append(f"{req['id']} mixes shall and should; split it")
+        if len(req["text"]) > MAX_REQ_CHARS:
+            self.warnings.append(f"{req['id']} is long; it may hold several requirements")
+        if req["auto_id"]:
+            self.warnings.append(f"requirement without an ID was numbered {req['id']}")
+        return "shall" if "shall" in modal else "should" if modal else None
+
+    def link_requirements(self):
+        for part in self.doc["parts"]:
+            for req in part["reqs"]:
+                for word, tokens in req["clauses"]:
+                    if word != "depends on":
+                        self.warnings.append(f"{req['id']}: 'Affects:' belongs on open questions and was ignored")
+                        continue
+                    for token in tokens:
+                        self.link_requirement(req["id"], token)
+
+    def link_requirement(self, req_id, token):
+        ref = classify(token)
+        if ref.kind == "x" and ref.prd == self.prd_id:
+            ref = Ref("local", None, ref.req)
+        if ref.kind == "local":
+            self.link_local(req_id, ref.req)
+        elif ref.kind == "x":
+            self.link_cross(req_id, ref)
+        elif ref.kind == "prd":
+            self.link_prd(req_id, ref.prd)
+        else:
+            self.errors.append(f"{req_id}: cannot read reference '{token}'")
+
+    def link_local(self, req_id, target_id):
+        target = self.kind_of(target_id)
+        if target_id == req_id:
+            self.errors.append(f"{req_id} depends on itself")
+        elif target == "question":
+            self.edges.append({"from": target_id, "to": req_id, "kind": "affects"})
+        elif target == "req":
+            self.edges.append({"from": req_id, "to": target_id, "kind": "depends"})
+        else:
+            self.errors.append(f"{req_id} depends on unknown requirement or question {target_id}")
+
+    def link_cross(self, req_id, ref):
+        if ref.prd not in self.index:
+            self.errors.append(f"{req_id}: {self.unknown_prd(ref.prd)}")
+        elif ref.req not in self.index[ref.prd]:
+            self.errors.append(f"{req_id} depends on {ref.prd}/{ref.req}, but {ref.prd} has no requirement {ref.req}")
+        else:
+            self.links.append({"req": req_id, "prd": ref.prd, "to": ref.req})
+
+    def link_prd(self, req_id, prd):
+        if prd == self.prd_id:
+            self.errors.append(f"{req_id} depends on its own PRD")
+        elif prd not in self.index:
+            self.errors.append(f"{req_id}: {self.unknown_prd(prd)}")
+        else:
+            self.links.append({"req": req_id, "prd": prd, "to": None})
+
+    def unknown_prd(self, token):
+        hint = f" (PRD IDs are lowercase file names: {', '.join(sorted(self.index)[:4])}...)" if self.index else ""
         return f"unknown PRD {token}{hint}"
 
-    for part in doc["parts"]:
-        for req in part["reqs"]:
-            for word, tokens in req["clauses"]:
-                if word != "depends on":
-                    warnings.append(f"{req['id']}: 'Affects:' belongs on open questions and was ignored")
+    def link_questions(self):
+        for question in self.doc["questions"]:
+            qid = question["id"]
+            affected = 0
+            for word, tokens in question["clauses"]:
+                if word != "affects":
+                    self.warnings.append(f"{qid}: 'Depends on:' belongs on requirements and was ignored")
                     continue
                 for token in tokens:
-                    kind, a, b = classify(token)
-                    if kind == "x" and a == prd_id:
-                        kind, a, b = "local", b, None
-                    if kind == "local":
-                        target = seen.get(a, {}).get("kind")
-                        if a == req["id"]:
-                            errors.append(f"{req['id']} depends on itself")
-                        elif target == "question":
-                            edges.append({"from": a, "to": req["id"], "kind": "affects"})
-                        elif target == "req":
-                            edges.append({"from": req["id"], "to": a, "kind": "depends"})
-                        else:
-                            errors.append(f"{req['id']} depends on unknown requirement or question {a}")
-                    elif kind == "x":
-                        if a not in index:
-                            errors.append(f"{req['id']}: {unknown_prd(a)}")
-                        elif b not in index[a]:
-                            errors.append(f"{req['id']} depends on {a}/{b}, but {a} has no requirement {b}")
-                        else:
-                            links.append({"req": req["id"], "prd": a, "to": b})
-                    elif kind == "prd":
-                        if a == prd_id:
-                            errors.append(f"{req['id']} depends on its own PRD")
-                        elif a not in index:
-                            errors.append(f"{req['id']}: {unknown_prd(a)}")
-                        else:
-                            links.append({"req": req["id"], "prd": a, "to": None})
+                    if self.kind_of(token) in ("req", "part"):
+                        self.edges.append({"from": qid, "to": token, "kind": "affects"})
+                        affected += 1
                     else:
-                        errors.append(f"{req['id']}: cannot read reference '{token}'")
-    for question in doc["questions"]:
-        affected = 0
-        for word, tokens in question["clauses"]:
-            if word != "affects":
-                warnings.append(f"{question['id']}: 'Depends on:' belongs on requirements and was ignored")
-                continue
-            for token in tokens:
-                target = seen.get(token, {}).get("kind")
-                if target in ("req", "part"):
-                    edges.append({"from": question["id"], "to": token, "kind": "affects"})
-                    affected += 1
-                else:
-                    errors.append(f"{question['id']} affects unknown requirement or part {token}"
-                                  " (a question can only affect items in its own PRD)")
-        if not affected and not any(e["from"] == question["id"] for e in edges):
-            warnings.append(f"{question['id']} does not say what it affects")
-
-    for key, label in (("problem", "Problem statement"), ("summary", "Summary")):
-        if not doc[key]:
-            warnings.append(f"{label} is empty")
-    if not doc["parts"]:
-        warnings.append("no requirements yet")
-    errors.extend(find_cycles(edges))
-    unique = []
-    for edge in edges:
-        if edge not in unique:
-            unique.append(edge)
-    return {"nodes": nodes, "edges": unique}, links, errors, warnings
+                        self.errors.append(f"{qid} affects unknown requirement or part {token}"
+                                           " (a question can only affect items in its own PRD)")
+            if not affected and not any(e["from"] == qid for e in self.edges):
+                self.warnings.append(f"{qid} does not say what it affects")
 
 
 def find_cycles(edges, label="dependency cycle"):
@@ -297,114 +338,31 @@ def slugify(stem):
 
 
 def collect(path):
-    """Return (program_file or None, [(prd_id, area_hint, file)], errors)."""
+    """Return (program_file or None, [(prd_id, area_hint, file)])."""
     root = Path(path)
     if root.is_file():
-        return None, [(slugify(root.stem), "", root)], []
+        return None, [(slugify(root.stem), "", root)]
     program = root / "program.md"
-    entries, errors = [], []
+    entries = []
     for file in sorted(root.rglob("*.md")):
         relative = file.relative_to(root)
         if file == program or file.name.lower() == "readme.md" or file.name.startswith("_"):
             continue
         entries.append((slugify(file.stem), relative.parts[0] if len(relative.parts) > 1 else "", file))
-    return (program if program.exists() else None), entries, errors
+    return (program if program.exists() else None), entries
 
 
 def build_program(program_file, entries):
+    """Return (program, errors, warnings). Each step adds its problems to the shared lists."""
     errors, warnings = [], []
-    docs = {}
-    for prd_id, area_hint, file in entries:
-        doc, parse_warnings = parse_prd(file.read_text(encoding="utf-8"))
-        if not prd_id:
-            errors.append(f"{file.name}: cannot make a PRD ID from the file name")
-            continue
-        if prd_id == RESERVED:
-            errors.append(f"{file.name}: '{RESERVED}' is reserved for the program file at the top level")
-            continue
-        if prd_id in docs:
-            errors.append(f"duplicate PRD ID {prd_id} ({file.name})")
-            continue
-        docs[prd_id] = {"doc": doc, "area": area_hint, "file": file, "warnings": parse_warnings}
-        if doc["title"] is None:
-            doc["title"] = prd_id
-    if not docs:
-        errors.append("no PRD markdown files found")
+    docs = load_docs(entries, errors)
+    by_id = build_prds(docs, errors, warnings)
+    edges = link_prds(by_id, errors)
+    program = read_program_file(program_file, by_id, errors, warnings)
+    prds = list(by_id.values())
 
-    index = {pid: {r["id"] for part in d["doc"]["parts"] for r in part["reqs"]} for pid, d in docs.items()}
-    prds = []
-    for pid, entry in docs.items():
-        doc = entry["doc"]
-        graph, links, errs, warns = build_prd(pid, doc, index)
-        errors.extend(f"{pid}: {m}" for m in errs)
-        warnings.extend(f"{pid}: {m}" for m in entry["warnings"] + warns)
-        reqs = [n for n in graph["nodes"] if n["kind"] == "req"]
-        prds.append({
-            "id": pid, "title": doc["title"], "doc": doc, "graph": graph, "links": links,
-            "area": (doc["meta"].get("area") or entry["area"] or "General").strip(),
-            "status": (doc["meta"].get("status") or "draft").strip(),
-            "counts": {"reqs": len(reqs), "parts": len(doc["parts"]), "questions": len(doc["questions"]),
-                       "shall": sum(n["priority"] == "shall" for n in reqs),
-                       "should": sum(n["priority"] == "should" for n in reqs)},
-            "needs": [], "needed_by": [],
-        })
-    by_id = {p["id"]: p for p in prds}
-
-    pairs = {}
-
-    def pair(dependent, prerequisite):
-        return pairs.setdefault((dependent, prerequisite), {
-            "from": dependent, "to": prerequisite, "kind": "depends", "declared": False, "via": []})
-
-    for prd in prds:
-        for token in prd["doc"]["meta"].get("depends on", []):
-            kind, a, _ = classify(token)
-            if kind != "prd" or a not in by_id:
-                errors.append(f"{prd['id']}: 'Depends on:' under the title must name PRDs; got '{token}'")
-            elif a == prd["id"]:
-                errors.append(f"{prd['id']} depends on itself")
-            else:
-                pair(prd["id"], a)["declared"] = True
-        nodes = {n["id"]: n for n in prd["graph"]["nodes"]}
-        for link in prd["links"]:
-            pair(prd["id"], link["prd"])["via"].append({"from": link["req"], "to": link["to"]})
-            nodes[link["req"]]["ext"]["needs"].append({"prd": link["prd"], "req": link["to"]})
-            target = by_id[link["prd"]]["graph"]["nodes"]
-            node = next(n for n in target if n["id"] == (link["to"] or "PRD"))
-            node["ext"]["needed_by"].append({"prd": prd["id"], "req": link["req"]})
-    edges = list(pairs.values())
-    for edge in edges:
-        by_id[edge["from"]]["needs"].append(edge["to"])
-        by_id[edge["to"]]["needed_by"].append(edge["from"])
-    errors.extend(find_cycles(edges, "PRD dependency cycle"))
-
-    program = {"title": None, "problem": "", "summary": "", "questions": []}
-    if program_file is not None:
-        doc, parse_warnings = parse_prd(program_file.read_text(encoding="utf-8"))
-        warnings.extend(f"program: {m}" for m in parse_warnings)
-        program.update(title=doc["title"], problem=doc["problem"], summary=doc["summary"])
-        if doc["parts"]:
-            warnings.append("program: requirements in program.md are ignored; write them in a PRD")
-        seen_q = set()
-        for question in doc["questions"]:
-            if question["id"] in seen_q:
-                errors.append(f"program: duplicate ID {question['id']}")
-            seen_q.add(question["id"])
-            affects = []
-            for word, tokens in question["clauses"]:
-                for token in tokens if word == "affects" else []:
-                    kind, a, _ = classify(token)
-                    if kind in ("prd", "x") and a in by_id:
-                        affects.append(a)
-                    else:
-                        errors.append(f"program: {question['id']} affects unknown PRD {token}")
-            if not affects:
-                warnings.append(f"program: {question['id']} does not say which PRDs it affects")
-            program["questions"].append({"id": question["id"], "text": question["text"],
-                                         "affects": list(dict.fromkeys(affects))})
     if program["title"] is None:
-        program["title"] = (Path(program_file).parent.name if program_file else
-                            (prds[0]["title"] if len(prds) == 1 else "Program")) or "Program"
+        program["title"] = fallback_title(program_file, prds)
         if program_file is None and len(prds) > 1:
             warnings.append("no program.md; the graph is untitled")
     if len(prds) > 1:
@@ -415,16 +373,140 @@ def build_program(program_file, entries):
     return program, errors, warnings
 
 
+def load_docs(entries, errors):
+    """Parse every PRD file into {prd_id: {doc, area, warnings}}."""
+    docs = {}
+    for prd_id, area_hint, file in entries:
+        doc, parse_warnings = parse_prd(file.read_text(encoding="utf-8"))
+        if not prd_id:
+            errors.append(f"{file.name}: cannot make a PRD ID from the file name")
+        elif prd_id == RESERVED:
+            errors.append(f"{file.name}: '{RESERVED}' is reserved for the program file at the top level")
+        elif prd_id in docs:
+            errors.append(f"duplicate PRD ID {prd_id} ({file.name})")
+        else:
+            if doc["title"] is None:
+                doc["title"] = prd_id
+            docs[prd_id] = {"doc": doc, "area": area_hint, "warnings": parse_warnings}
+    if not docs:
+        errors.append("no PRD markdown files found")
+    return docs
+
+
+def build_prds(docs, errors, warnings):
+    """Build each PRD's graph. Returns the PRDs by ID, in file order."""
+    index = {pid: {r["id"] for part in d["doc"]["parts"] for r in part["reqs"]} for pid, d in docs.items()}
+    prds = {}
+    for pid, entry in docs.items():
+        doc = entry["doc"]
+        graph, links, errs, warns = PrdBuilder(pid, doc, index).build()
+        errors.extend(f"{pid}: {m}" for m in errs)
+        warnings.extend(f"{pid}: {m}" for m in entry["warnings"] + warns)
+        reqs = [n for n in graph["nodes"] if n["kind"] == "req"]
+        prds[pid] = {
+            "id": pid, "title": doc["title"], "doc": doc, "graph": graph, "links": links,
+            "area": (doc["meta"].get("area") or entry["area"] or "General").strip(),
+            "status": (doc["meta"].get("status") or "draft").strip(),
+            "counts": {"reqs": len(reqs), "parts": len(doc["parts"]), "questions": len(doc["questions"]),
+                       "shall": sum(n["priority"] == "shall" for n in reqs),
+                       "should": sum(n["priority"] == "should" for n in reqs)},
+            "needs": [], "needed_by": [],
+        }
+    return prds
+
+
+def link_prds(by_id, errors):
+    """Work out which PRD depends on which, from the Depends on: lines and the requirement links.
+
+    Fills in each PRD's needs and needed_by, marks the far end of every link on its node,
+    and returns the dependency edges between PRDs.
+    """
+    pairs = {}
+
+    def pair(dependent, prerequisite):
+        return pairs.setdefault((dependent, prerequisite), {
+            "from": dependent, "to": prerequisite, "kind": "depends", "declared": False, "via": []})
+
+    for prd in by_id.values():
+        for token in prd["doc"]["meta"].get("depends on", []):
+            ref = classify(token)
+            if ref.kind != "prd" or ref.prd not in by_id:
+                errors.append(f"{prd['id']}: 'Depends on:' under the title must name PRDs; got '{token}'")
+            elif ref.prd == prd["id"]:
+                errors.append(f"{prd['id']} depends on itself")
+            else:
+                pair(prd["id"], ref.prd)["declared"] = True
+        nodes = {n["id"]: n for n in prd["graph"]["nodes"]}
+        for link in prd["links"]:
+            pair(prd["id"], link["prd"])["via"].append({"from": link["req"], "to": link["to"]})
+            nodes[link["req"]]["ext"]["needs"].append({"prd": link["prd"], "req": link["to"]})
+            target = next(n for n in by_id[link["prd"]]["graph"]["nodes"] if n["id"] == (link["to"] or "PRD"))
+            target["ext"]["needed_by"].append({"prd": prd["id"], "req": link["req"]})
+    edges = list(pairs.values())
+    for edge in edges:
+        by_id[edge["from"]]["needs"].append(edge["to"])
+        by_id[edge["to"]]["needed_by"].append(edge["from"])
+    errors.extend(find_cycles(edges, "PRD dependency cycle"))
+    return edges
+
+
+def read_program_file(program_file, by_id, errors, warnings):
+    """Read program.md: its title, problem, summary and open questions. Without the file, all are empty."""
+    program = {"title": None, "problem": "", "summary": "", "questions": []}
+    if program_file is None:
+        return program
+    doc, parse_warnings = parse_prd(program_file.read_text(encoding="utf-8"))
+    warnings.extend(f"program: {m}" for m in parse_warnings)
+    program.update(title=doc["title"], problem=doc["problem"], summary=doc["summary"])
+    if doc["parts"]:
+        warnings.append("program: requirements in program.md are ignored; write them in a PRD")
+    seen = set()
+    for question in doc["questions"]:
+        if question["id"] in seen:
+            errors.append(f"program: duplicate ID {question['id']}")
+        seen.add(question["id"])
+        affects = affected_prds(question, by_id, errors)
+        if not affects:
+            warnings.append(f"program: {question['id']} does not say which PRDs it affects")
+        program["questions"].append({"id": question["id"], "text": question["text"], "affects": affects})
+    return program
+
+
+def affected_prds(question, by_id, errors):
+    """The PRDs a program-level question says it affects, without repeats."""
+    affects = []
+    for word, tokens in question["clauses"]:
+        if word != "affects":
+            continue
+        for token in tokens:
+            ref = classify(token)
+            if ref.kind in ("prd", "x") and ref.prd in by_id:
+                affects.append(ref.prd)
+            else:
+                errors.append(f"program: {question['id']} affects unknown PRD {token}")
+    return list(dict.fromkeys(affects))
+
+
+def fallback_title(program_file, prds):
+    if program_file is not None:
+        name = program_file.parent.name
+    elif len(prds) == 1:
+        name = prds[0]["title"]
+    else:
+        name = "Program"
+    return name or "Program"
+
+
 # ---------------------------------------------------------------- layout
 
 PAD = 24
 # Inside one PRD: four columns.
 COLUMN = {"root": (PAD, 200), "part": (PAD + 240, 230), "req": (PAD + 510, 340), "question": (PAD + 980, 300)}
 HEIGHT = {"root": 96, "part": 66, "req": 66, "question": 66}
-GAP, PART_GAP = 12, 30
+NODE_GAP, PART_GAP = 12, 30
 WRAP = {"root": (24, 3), "part": (28, 2), "req": (46, 2), "question": (40, 2), "prd": (24, 2)}
 # Across the program: one column per wave of the build order.
-PW, PH, LGAP, RGAP, TOP = 232, 108, 72, 16, 56
+PRD_W, PRD_H, WAVE_GAP, ROW_GAP, TOP = 232, 108, 72, 16, 56
 
 
 def plain(text):
@@ -441,6 +523,10 @@ def paragraphs_html(text):
     return "".join(f"<p>{inline_html(p.strip())}</p>" for p in text.split("\n\n") if p.strip())
 
 
+def plural(count, noun):
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
 def wrapped(text, kind):
     width, lines = WRAP[kind]
     rows = textwrap.wrap(plain(text), width=width, break_long_words=True) or [""]
@@ -450,102 +536,136 @@ def wrapped(text, kind):
     return rows
 
 
+def centre_y(box):
+    return box["y"] + box["h"] / 2
+
+
 def layout_prd(graph):
+    """Place one PRD's nodes in their columns. Returns ({id: node}, height)."""
     nodes = {n["id"]: n for n in graph["nodes"]}
     for node in nodes.values():
         node["x"], node["w"] = COLUMN[node["kind"]]
         node["h"] = HEIGHT[node["kind"]]
-    y = PAD
-    parts = [n for n in graph["nodes"] if n["kind"] == "part"]
-    for part in parts:
-        reqs = [n for n in graph["nodes"] if n.get("part") == part["id"]]
-        if not reqs:
-            part["y"] = y
-            y += part["h"] + GAP
-        for req in reqs:
-            req["y"] = y
-            y += req["h"] + GAP
-        if reqs:
-            part["y"] = (reqs[0]["y"] + reqs[-1]["y"] + reqs[-1]["h"] - part["h"]) / 2
-        y += PART_GAP - GAP
-    total = max(y - PART_GAP + GAP, PAD + HEIGHT["root"]) + PAD - GAP
-    nodes["PRD"]["y"] = (total - nodes["PRD"]["h"]) / 2
+    total = place_requirements(graph, nodes)
+    return nodes, place_questions(graph, nodes, total)
 
-    centre = lambda n: n["y"] + n["h"] / 2
+
+def place_requirements(graph, nodes):
+    """Stack the requirements part by part, with each part beside its own and the root beside all.
+
+    Returns the height of the column.
+    """
+    y = PAD
+    for part in (n for n in graph["nodes"] if n["kind"] == "part"):
+        reqs = [n for n in graph["nodes"] if n.get("part") == part["id"]]
+        if reqs:
+            for req in reqs:
+                req["y"] = y
+                y += req["h"] + NODE_GAP
+            part["y"] = (reqs[0]["y"] + reqs[-1]["y"] + reqs[-1]["h"] - part["h"]) / 2
+        else:
+            part["y"] = y
+            y += part["h"] + NODE_GAP
+        y += PART_GAP - NODE_GAP
+    total = max(y - PART_GAP + NODE_GAP, PAD + HEIGHT["root"]) + PAD - NODE_GAP
+    nodes["PRD"]["y"] = (total - nodes["PRD"]["h"]) / 2
+    return total
+
+
+def place_questions(graph, nodes, total):
+    """Put each question beside what it affects, top to bottom without overlap.
+
+    Questions that affect nothing go last. Returns the height of the whole PRD.
+    """
     asked = {}
     for edge in graph["edges"]:
         if edge["kind"] == "affects":
-            asked.setdefault(edge["from"], []).append(centre(nodes[edge["to"]]))
+            asked.setdefault(edge["from"], []).append(centre_y(nodes[edge["to"]]))
+    mean_asked = {qid: sum(ys) / len(ys) for qid, ys in asked.items()}
     questions = [n for n in graph["nodes"] if n["kind"] == "question"]
-    questions.sort(key=lambda n: sum(asked[n["id"]]) / len(asked[n["id"]]) if n["id"] in asked else total)
+    questions.sort(key=lambda n: mean_asked.get(n["id"], total))
     cursor = PAD
     for question in questions:
-        wanted = sum(asked[question["id"]]) / len(asked[question["id"]]) - question["h"] / 2 if question["id"] in asked else cursor
+        wanted = mean_asked[question["id"]] - question["h"] / 2 if question["id"] in mean_asked else cursor
         question["y"] = max(cursor, wanted)
-        cursor = question["y"] + question["h"] + GAP
-    return nodes, max(total, cursor + PAD - GAP)
+        cursor = question["y"] + question["h"] + NODE_GAP
+    return max(total, cursor + PAD - NODE_GAP)
+
+
+def s_curve(x1, y1, x2, y2):
+    mid = (x1 + x2) / 2
+    return f"M{x1:.0f},{y1:.0f} C{mid:.0f},{y1:.0f} {mid:.0f},{y2:.0f} {x2:.0f},{y2:.0f}"
 
 
 def edge_path(edge, nodes, order):
     a, b = nodes[edge["from"]], nodes[edge["to"]]
     if edge["kind"] == "contains":
-        x1, y1, x2, y2 = a["x"] + a["w"], a["y"] + a["h"] / 2, b["x"], b["y"] + b["h"] / 2
-        mid = (x1 + x2) / 2
-        return f"M{x1:.0f},{y1:.0f} C{mid:.0f},{y1:.0f} {mid:.0f},{y2:.0f} {x2:.0f},{y2:.0f}"
+        return s_curve(a["x"] + a["w"], centre_y(a), b["x"], centre_y(b))
     if edge["kind"] == "depends":
         # drawn from the prerequisite (b) to the requirement that needs it (a)
-        x, y_dep, y_pre = a["x"] + a["w"], a["y"] + a["h"] / 2, b["y"] + b["h"] / 2
+        x, y_dep, y_pre = a["x"] + a["w"], centre_y(a), centre_y(b)
         bulge = 26 + min(9 * abs(order[a["id"]] - order[b["id"]]), 100)
         return f"M{x:.0f},{y_pre:.0f} C{x + bulge:.0f},{y_pre:.0f} {x + bulge:.0f},{y_dep:.0f} {x:.0f},{y_dep:.0f}"
-    x1, y1 = a["x"], a["y"] + a["h"] / 2
-    x2, y2 = b["x"] + b["w"], b["y"] + b["h"] / 2
-    mid = (x1 + x2) / 2
-    return f"M{x1:.0f},{y1:.0f} C{mid:.0f},{y1:.0f} {mid:.0f},{y2:.0f} {x2:.0f},{y2:.0f}"
+    return s_curve(a["x"], centre_y(a), b["x"] + b["w"], centre_y(b))
+
+
+def marker_defs(name):
+    return (f'<defs><marker id="arrow-{name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
+            'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>')
+
+
+def visible_edges(graph, nodes):
+    """The edges to draw.
+
+    A question about a whole part is drawn to each of the part's requirements,
+    so the line never runs behind a card and looks like it targets that card.
+    """
+    drawn = []
+    for edge in graph["edges"]:
+        kids = []
+        if edge["kind"] == "affects" and nodes[edge["to"]]["kind"] == "part":
+            kids = [n["id"] for n in graph["nodes"] if n.get("part") == edge["to"]]
+        if kids:
+            drawn.extend({"from": edge["from"], "to": kid, "kind": "affects"} for kid in kids)
+        else:
+            drawn.append(edge)
+    return drawn
+
+
+def node_svg(node, part_sizes):
+    x, y, w, h = node["x"], node["y"], node["w"], node["h"]
+    kind, priority = node["kind"], node.get("priority")
+    classes = f"node {kind}" + (f" {priority}" if priority else "")
+    label = {"root": "THIS PRD", "part": f"{node['id']} · {part_sizes[node['id']]} requirements",
+             "req": node["id"], "question": f"{node['id']} · OPEN"}[kind]
+    badge = (f'<text class="badge" x="{x + w - 10:.0f}" y="{y + 20:.0f}" text-anchor="end">{priority.upper()}</text>'
+             if priority else "")
+    outside = len(node["ext"]["needs"]) + len(node["ext"]["needed_by"])
+    ext = (f'<text class="meta" x="{x + w - 10:.0f}" y="{y + h - 8:.0f}" text-anchor="end">'
+           f'↔ {outside} in other PRDs</text>' if outside else "")
+    body = "".join(
+        f'<text class="body" x="{x + 12:.0f}" y="{y + 38 + 16 * i:.0f}">{html.escape(row)}</text>'
+        for i, row in enumerate(wrapped(node["text"], kind)))
+    return (
+        f'<g class="{classes}" data-id="{node["id"]}" tabindex="0" role="button">'
+        f'<title>{html.escape(node["id"] + ": " + plain(node["text"]))}</title>'
+        f'<rect x="{x:.0f}" y="{y:.0f}" width="{w}" height="{h}" rx="8"/>'
+        f'<text class="label" x="{x + 12:.0f}" y="{y + 20:.0f}">{html.escape(label)}</text>'
+        f'{badge}{body}{ext}</g>')
 
 
 def render_prd_svg(key, graph, nodes, height):
     width = COLUMN["question"][0] + COLUMN["question"][1] + PAD
-    order = {n["id"]: i for i, n in enumerate(n for n in graph["nodes"] if n["kind"] == "req")}
+    reqs = [n for n in graph["nodes"] if n["kind"] == "req"]
+    order = {n["id"]: i for i, n in enumerate(reqs)}
+    part_sizes = Counter(e["from"] for e in graph["edges"] if e["kind"] == "contains" and e["from"] != "PRD")
     out = [f'<svg id="svg-{key}" viewBox="0 0 {width} {height:.0f}" role="group" aria-label="Requirements of {html.escape(key)}">',
-           f'<defs><marker id="arrow-{key}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
-           'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>']
-    drawn = []
-    for edge in graph["edges"]:
-        # A question about a whole part is drawn to each of the part's requirements,
-        # so the line never runs behind a card and looks like it targets that card.
-        if edge["kind"] == "affects" and nodes[edge["to"]]["kind"] == "part":
-            kids = [n["id"] for n in graph["nodes"] if n.get("part") == edge["to"]]
-            drawn.extend({"from": edge["from"], "to": kid, "kind": "affects"} for kid in kids)
-            if kids:
-                continue
-        drawn.append(edge)
-    for edge in drawn:
+           marker_defs(key)]
+    for edge in visible_edges(graph, nodes):
         marker = f' marker-end="url(#arrow-{key})"' if edge["kind"] == "depends" else ""
         out.append(f'<path class="edge {edge["kind"]}" data-from="{edge["from"]}" data-to="{edge["to"]}" '
                    f'd="{edge_path(edge, nodes, order)}"{marker}/>')
-    counts = {}
-    for edge in graph["edges"]:
-        if edge["kind"] == "contains" and edge["from"] != "PRD":
-            counts[edge["from"]] = counts.get(edge["from"], 0) + 1
-    for node in graph["nodes"]:
-        kind = node["kind"]
-        classes = f"node {kind}" + (f" {node['priority']}" if node.get("priority") else "")
-        label = {"root": "THIS PRD", "part": f"{node['id']} · {counts.get(node['id'], 0)} requirements",
-                 "req": node["id"], "question": f"{node['id']} · OPEN"}[kind]
-        badge = f'<text class="badge" x="{node["x"] + node["w"] - 10:.0f}" y="{node["y"] + 20:.0f}" text-anchor="end">' \
-                f'{node["priority"].upper()}</text>' if node.get("priority") else ""
-        outside = len(node["ext"]["needs"]) + len(node["ext"]["needed_by"])
-        ext = f'<text class="meta" x="{node["x"] + node["w"] - 10:.0f}" y="{node["y"] + node["h"] - 8:.0f}" ' \
-              f'text-anchor="end">↔ {outside} in other PRDs</text>' if outside else ""
-        body = "".join(
-            f'<text class="body" x="{node["x"] + 12:.0f}" y="{node["y"] + 38 + 16 * i:.0f}">{html.escape(row)}</text>'
-            for i, row in enumerate(wrapped(node["text"], kind)))
-        out.append(
-            f'<g class="{classes}" data-id="{node["id"]}" tabindex="0" role="button">'
-            f'<title>{html.escape(node["id"] + ": " + plain(node["text"]))}</title>'
-            f'<rect x="{node["x"]:.0f}" y="{node["y"]:.0f}" width="{node["w"]}" height="{node["h"]}" rx="8"/>'
-            f'<text class="label" x="{node["x"] + 12:.0f}" y="{node["y"] + 20:.0f}">{html.escape(label)}</text>'
-            f'{badge}{body}{ext}</g>')
+    out.extend(node_svg(node, part_sizes) for node in graph["nodes"])
     out.append("</svg>")
     return "\n".join(out)
 
@@ -557,100 +677,160 @@ def layout_program(prds, edges):
     for edge in edges:
         deps[edge["from"]].append(edge["to"])
         needed[edge["to"]].append(edge["from"])
-    wave = {}
+    cols = waves(prds, deps)
+    centre = stack_columns(cols, deps, needed)
 
-    def depth(pid):
-        if pid not in wave:
-            wave[pid] = 1 + max((depth(d) for d in deps[pid]), default=-1)
-        return wave[pid]
-
-    for prd in prds:
-        depth(prd["id"])
-    count = max(wave.values(), default=0) + 1
-    cols = [[] for _ in range(count)]
-    for prd in sorted(prds, key=lambda p: (p["area"], p["id"])):
-        cols[wave[prd["id"]]].append(prd["id"])
-
-    cy = {}
-    tallest = max(len(c) for c in cols) * (PH + RGAP)
-    for col in cols:
-        start = TOP + (tallest - len(col) * (PH + RGAP)) / 2
-        for k, pid in enumerate(col):
-            cy[pid] = start + k * (PH + RGAP) + PH / 2
-
-    def mean_of(ids):
-        return sum(cy[i] for i in ids) / len(ids) if ids else None
-
-    def place(col, neighbours):
-        want = {pid: mean_of(neighbours[pid]) for pid in col}
-        col.sort(key=lambda pid: want[pid] if want[pid] is not None else cy[pid])
-        cursor = TOP
-        for pid in col:
-            target = want[pid] if want[pid] is not None else cy[pid]
-            top = max(cursor, target - PH / 2)
-            cy[pid] = top + PH / 2
-            cursor = top + PH + RGAP
-
-    for _ in range(2):
-        for k in range(1, count):
-            place(cols[k], deps)
-        for k in range(count - 2, -1, -1):
-            place(cols[k], needed)
-    for k in range(1, count):
-        place(cols[k], deps)
-
-    shift = TOP - min(cy.values()) + PH / 2
+    shift = TOP - min(centre.values()) + PRD_H / 2
     pos = {}
     for k, col in enumerate(cols):
         for pid in col:
-            pos[pid] = {"x": PAD + k * (PW + LGAP), "y": cy[pid] + shift - PH / 2, "w": PW, "h": PH}
-    width = PAD * 2 + count * PW + (count - 1) * LGAP
-    height = max(p["y"] + PH for p in pos.values()) + PAD
+            pos[pid] = {"x": PAD + k * (PRD_W + WAVE_GAP), "y": centre[pid] + shift - PRD_H / 2, "w": PRD_W, "h": PRD_H}
+    width = PAD * 2 + len(cols) * PRD_W + (len(cols) - 1) * WAVE_GAP
+    height = max(p["y"] + PRD_H for p in pos.values()) + PAD
     return pos, cols, width, height
+
+
+def waves(prds, deps):
+    """Group PRD IDs into columns by dependency depth, each column ordered by area then ID."""
+    depth = {}
+
+    def depth_of(pid):
+        if pid not in depth:
+            depth[pid] = 1 + max((depth_of(d) for d in deps[pid]), default=-1)
+        return depth[pid]
+
+    for prd in prds:
+        depth_of(prd["id"])
+    cols = [[] for _ in range(max(depth.values(), default=0) + 1)]
+    for prd in sorted(prds, key=lambda p: (p["area"], p["id"])):
+        cols[depth[prd["id"]]].append(prd["id"])
+    return cols
+
+
+def stack_columns(cols, deps, needed):
+    """Give every PRD a vertical centre. Reorders each column in place.
+
+    Columns start centred on the tallest one, then are pulled towards the mean
+    centre of each PRD's neighbours: first its dependencies, then its dependents.
+    """
+    row = PRD_H + ROW_GAP
+    tallest = max(len(c) for c in cols) * row
+    centre = {}
+    for col in cols:
+        start = TOP + (tallest - len(col) * row) / 2
+        for k, pid in enumerate(col):
+            centre[pid] = start + k * row + PRD_H / 2
+
+    def settle(col, neighbours):
+        target = {}
+        for pid in col:
+            near = neighbours[pid]
+            target[pid] = sum(centre[n] for n in near) / len(near) if near else centre[pid]
+        col.sort(key=target.get)
+        cursor = TOP
+        for pid in col:
+            top = max(cursor, target[pid] - PRD_H / 2)
+            centre[pid] = top + PRD_H / 2
+            cursor = top + row
+
+    for _ in range(2):
+        for k in range(1, len(cols)):
+            settle(cols[k], deps)
+        for k in range(len(cols) - 2, -1, -1):
+            settle(cols[k], needed)
+    for k in range(1, len(cols)):
+        settle(cols[k], deps)
+    return centre
+
+
+def prd_edge_svg(edge, pos):
+    a, b = pos[edge["to"]], pos[edge["from"]]  # prerequisite -> dependent
+    links = len(edge["via"])
+    note = plural(links, "requirement link") if links else "declared at PRD level only"
+    title = f'{edge["from"]} depends on {edge["to"]}: {note}'
+    return (
+        f'<path class="edge depends{"" if links else " decl"}" data-from="{edge["from"]}" data-to="{edge["to"]}" '
+        f'style="stroke-width:{1.4 + 0.45 * min(links, 4):.2f}px" marker-end="url(#arrow-program)" '
+        f'd="{s_curve(a["x"] + a["w"], centre_y(a), b["x"], centre_y(b))}"><title>{html.escape(title)}</title></path>')
+
+
+def prd_card_svg(prd, box, area_class):
+    x, y = box["x"], box["y"]
+    counts = prd["counts"]
+    summary = f'{counts["shall"]} shall · {counts["should"]} should · {counts["questions"]} open'
+    ident = prd["id"] if len(prd["id"]) <= 22 else prd["id"][:21] + "…"
+    title_rows = "".join(
+        f'<text class="body" x="{x + 16}" y="{y + 42 + 16 * i}">{html.escape(row)}</text>'
+        for i, row in enumerate(wrapped(prd["title"], "prd")))
+    return (
+        f'<g class="node prd {area_class[prd["area"]]}" data-id="{prd["id"]}" tabindex="0" role="button">'
+        f'<title>{html.escape(prd["title"] + " (" + prd["id"] + ", " + prd["area"] + ", " + prd["status"] + ")")}</title>'
+        f'<rect class="card" x="{x}" y="{y:.0f}" width="{box["w"]}" height="{box["h"]}" rx="8"/>'
+        f'<rect class="stripe" x="{x}" y="{y:.0f}" width="7" height="{box["h"]}" rx="3"/>'
+        f'<text class="label" x="{x + 16}" y="{y + 21:.0f}">{html.escape(ident)}</text>'
+        f'<text class="badge" x="{x + box["w"] - 10}" y="{y + 21:.0f}" text-anchor="end">'
+        f'{html.escape(prd["status"].upper()[:14])}</text>'
+        f'{title_rows}'
+        f'<text class="meta" x="{x + 16}" y="{y + 78:.0f}">{html.escape(summary)}</text>'
+        f'<text class="meta area" x="{x + 16}" y="{y + 96:.0f}">{html.escape(prd["area"].upper()[:28])}</text>'
+        f'</g>')
 
 
 def render_program_svg(prds, edges, pos, cols, width, height, area_class):
     out = [f'<svg id="svg-program" viewBox="0 0 {width} {height:.0f}" role="group" aria-label="Program dependency graph">',
-           '<defs><marker id="arrow-program" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
-           'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>']
+           marker_defs("program")]
     for k in range(len(cols)):
         label = f"WAVE {k + 1}" + (" · no dependencies" if k == 0 else "")
-        out.append(f'<text class="wave" x="{PAD + k * (PW + LGAP)}" y="34">{label}</text>')
-    for edge in edges:
-        a, b = pos[edge["to"]], pos[edge["from"]]  # prerequisite -> dependent
-        x1, y1, x2, y2 = a["x"] + a["w"], a["y"] + a["h"] / 2, b["x"], b["y"] + b["h"] / 2
-        mid = (x1 + x2) / 2
-        links = len(edge["via"])
-        note = (f"{links} requirement link{'s' if links != 1 else ''}" if links else "declared at PRD level only")
-        title = f'{edge["from"]} depends on {edge["to"]}: {note}'
-        out.append(
-            f'<path class="edge depends{"" if links else " decl"}" data-from="{edge["from"]}" data-to="{edge["to"]}" '
-            f'style="stroke-width:{1.4 + 0.45 * min(links, 4):.2f}px" marker-end="url(#arrow-program)" '
-            f'd="M{x1:.0f},{y1:.0f} C{mid:.0f},{y1:.0f} {mid:.0f},{y2:.0f} {x2:.0f},{y2:.0f}"><title>{html.escape(title)}</title></path>')
-    for prd in prds:
-        p, c = pos[prd["id"]], prd["counts"]
-        ident = prd["id"] if len(prd["id"]) <= 22 else prd["id"][:21] + "…"
-        title_rows = "".join(
-            f'<text class="body" x="{p["x"] + 16}" y="{p["y"] + 42 + 16 * i}">{html.escape(row)}</text>'
-            for i, row in enumerate(wrapped(prd["title"], "prd")))
-        counts = f'{c["shall"]} shall · {c["should"]} should · {c["questions"]} open'
-        out.append(
-            f'<g class="node prd {area_class[prd["area"]]}" data-id="{prd["id"]}" tabindex="0" role="button">'
-            f'<title>{html.escape(prd["title"] + " (" + prd["id"] + ", " + prd["area"] + ", " + prd["status"] + ")")}</title>'
-            f'<rect class="card" x="{p["x"]}" y="{p["y"]:.0f}" width="{p["w"]}" height="{p["h"]}" rx="8"/>'
-            f'<rect class="stripe" x="{p["x"]}" y="{p["y"]:.0f}" width="7" height="{p["h"]}" rx="3"/>'
-            f'<text class="label" x="{p["x"] + 16}" y="{p["y"] + 21:.0f}">{html.escape(ident)}</text>'
-            f'<text class="badge" x="{p["x"] + p["w"] - 10}" y="{p["y"] + 21:.0f}" text-anchor="end">'
-            f'{html.escape(prd["status"].upper()[:14])}</text>'
-            f'{title_rows}'
-            f'<text class="meta" x="{p["x"] + 16}" y="{p["y"] + 78:.0f}">{html.escape(counts)}</text>'
-            f'<text class="meta area" x="{p["x"] + 16}" y="{p["y"] + 96:.0f}">{html.escape(prd["area"].upper()[:28])}</text>'
-            f'</g>')
+        out.append(f'<text class="wave" x="{PAD + k * (PRD_W + WAVE_GAP)}" y="34">{label}</text>')
+    out.extend(prd_edge_svg(edge, pos) for edge in edges)
+    out.extend(prd_card_svg(prd, pos[prd["id"]], area_class) for prd in prds)
     out.append("</svg>")
     return "\n".join(out)
 
 
 # ------------------------------------------------------------------ page
+
+def total_of(prds, key):
+    return sum(p["counts"][key] for p in prds)
+
+
+def open_questions(program):
+    return total_of(program["prds"], "questions") + len(program["questions"])
+
+
+def stats_line(program):
+    prds = program["prds"]
+    total, shall = total_of(prds, "reqs"), total_of(prds, "shall")
+    return (f'{plural(len(prds), "PRD")} · {total} requirements ({shall} shall, {total - shall} should or unmarked)'
+            f' · {len(program["edges"])} dependencies between PRDs · {open_questions(program)} open questions')
+
+
+def program_data(program, cols, stats):
+    return {
+        "title": program["title"], "stats": stats,
+        "problem": paragraphs_html(program["problem"]), "summary": paragraphs_html(program["summary"]),
+        "questions": [{"id": q["id"], "text": q["text"], "html": inline_html(q["text"]), "affects": q["affects"]}
+                      for q in program["questions"]],
+        "layers": [list(col) for col in cols],
+        "nodes": [{"id": p["id"], "kind": "prd", "text": p["title"], "area": p["area"], "status": p["status"],
+                   "counts": p["counts"]} for p in program["prds"]],
+        "edges": [{"from": e["from"], "to": e["to"], "kind": "depends", "declared": e["declared"], "via": e["via"]}
+                  for e in program["edges"]],
+    }
+
+
+def prd_data(prd):
+    return {
+        "id": prd["id"], "title": prd["title"], "area": prd["area"], "status": prd["status"],
+        "problem": paragraphs_html(prd["doc"]["problem"]), "summary": paragraphs_html(prd["doc"]["summary"]),
+        "needs": prd["needs"], "neededBy": prd["needed_by"],
+        "nodes": [{"id": n["id"], "kind": n["kind"], "text": n["text"], "html": inline_html(n["text"]),
+                   "priority": n.get("priority"), "part": n.get("part"),
+                   "ext": {"needs": n["ext"]["needs"], "neededBy": n["ext"]["needed_by"]}}
+                  for n in prd["graph"]["nodes"]],
+        "edges": prd["graph"]["edges"],
+    }
+
 
 def render_page(program, warnings):
     prds = program["prds"]
@@ -658,44 +838,19 @@ def render_page(program, warnings):
     area_class = {a: f"a{i % 8}" for i, a in enumerate(areas)}
     pos, cols, width, height = layout_program(prds, program["edges"])
     views = [f'<div class="view" id="view-program" data-kind="program">{render_program_svg(prds, program["edges"], pos, cols, width, height, area_class)}</div>']
-    data_prds, order = {}, [p["id"] for p in prds]
     for prd in prds:
         nodes, h = layout_prd(prd["graph"])
         views.append(f'<div class="view" id="view-{prd["id"]}" data-kind="prd" hidden>{render_prd_svg(prd["id"], prd["graph"], nodes, h)}</div>')
-        data_prds[prd["id"]] = {
-            "id": prd["id"], "title": prd["title"], "area": prd["area"], "status": prd["status"],
-            "problem": paragraphs_html(prd["doc"]["problem"]), "summary": paragraphs_html(prd["doc"]["summary"]),
-            "needs": prd["needs"], "neededBy": prd["needed_by"],
-            "nodes": [{"id": n["id"], "kind": n["kind"], "text": n["text"], "html": inline_html(n["text"]),
-                       "priority": n.get("priority"), "part": n.get("part"),
-                       "ext": {"needs": n["ext"]["needs"], "neededBy": n["ext"]["needed_by"]}}
-                      for n in prd["graph"]["nodes"]],
-            "edges": prd["graph"]["edges"],
-        }
-    total = sum(p["counts"]["reqs"] for p in prds)
-    shall = sum(p["counts"]["shall"] for p in prds)
-    questions = sum(p["counts"]["questions"] for p in prds)
-    stats = (f'{len(prds)} PRD{"" if len(prds) == 1 else "s"} · {total} requirements ({shall} shall, {total - shall} should or unmarked)'
-             f' · {len(program["edges"])} dependencies between PRDs · {questions + len(program["questions"])} open questions')
+    stats = stats_line(program)
     data = {
-        "program": {
-            "title": program["title"], "stats": stats,
-            "problem": paragraphs_html(program["problem"]), "summary": paragraphs_html(program["summary"]),
-            "questions": [{"id": q["id"], "text": q["text"], "html": inline_html(q["text"]), "affects": q["affects"]}
-                          for q in program["questions"]],
-            "layers": [list(col) for col in cols],
-            "nodes": [{"id": p["id"], "kind": "prd", "text": p["title"], "area": p["area"], "status": p["status"],
-                       "counts": p["counts"]} for p in prds],
-            "edges": [{"from": e["from"], "to": e["to"], "kind": "depends", "declared": e["declared"], "via": e["via"]}
-                      for e in program["edges"]],
-        },
-        "prds": data_prds, "order": order,
+        "program": program_data(program, cols, stats),
+        "prds": {p["id"]: prd_data(p) for p in prds},
+        "order": [p["id"] for p in prds],
     }
     warn = ""
     if warnings:
-        warn = '<details class="warn"><summary>%d warning%s</summary><ul>%s</ul></details>' % (
-            len(warnings), "" if len(warnings) == 1 else "s",
-            "".join(f"<li>{html.escape(w)}</li>" for w in warnings))
+        items = "".join(f"<li>{html.escape(w)}</li>" for w in warnings)
+        warn = f'<details class="warn"><summary>{plural(len(warnings), "warning")}</summary><ul>{items}</ul></details>'
     chips = "".join(
         f'<label class="chip"><input type="checkbox" data-area="{html.escape(a)}" checked>'
         f'<i class="sw {area_class[a]}"></i>{html.escape(a)}</label>' for a in areas)
@@ -1045,6 +1200,19 @@ route();
 
 # -------------------------------------------------------------------- cli
 
+def export_json(program):
+    """The extracted graph without layout details, for --json."""
+    keep = ("id", "kind", "text", "priority", "part", "name")
+    return {
+        "title": program["title"], "problem": program["problem"], "summary": program["summary"],
+        "questions": program["questions"], "edges": program["edges"],
+        "prds": [{"id": p["id"], "title": p["title"], "area": p["area"], "status": p["status"],
+                  "problem": p["doc"]["problem"], "summary": p["doc"]["summary"], "counts": p["counts"],
+                  "nodes": [{k: n[k] for k in keep if n.get(k) is not None} for n in p["graph"]["nodes"]],
+                  "edges": p["graph"]["edges"], "links": p["links"]} for p in program["prds"]],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Render a folder of PRDs as one self-contained HTML program graph.")
     parser.add_argument("path", help="a folder of PRD markdown files (plus optional program.md), or one PRD file")
@@ -1058,12 +1226,11 @@ def main():
         print(f"error: {root} does not exist", file=sys.stderr)
         return 2
     try:
-        program_file, entries, errors = collect(root)
-        program, build_errors, warnings = build_program(program_file, entries)
+        program_file, entries = collect(root)
+        program, errors, warnings = build_program(program_file, entries)
     except OSError as error:
         print(f"error: cannot read {error.filename}: {error.strerror}", file=sys.stderr)
         return 2
-    errors = errors + build_errors
 
     for message in warnings:
         print(f"warning: {message}", file=sys.stderr)
@@ -1074,10 +1241,8 @@ def main():
         return 2
 
     prds = program["prds"]
-    reqs = sum(p["counts"]["reqs"] for p in prds)
-    summary = (f"{len(prds)} PRDs, {reqs} requirements, {len(program['edges'])} dependencies between PRDs, "
-               f"{sum(p['counts']['questions'] for p in prds) + len(program['questions'])} open questions, "
-               f"{len(warnings)} warnings")
+    summary = (f"{len(prds)} PRDs, {total_of(prds, 'reqs')} requirements, {len(program['edges'])} dependencies between PRDs, "
+               f"{open_questions(program)} open questions, {len(warnings)} warnings")
     if args.check:
         print(f"ok: {summary}")
         return 0
@@ -1086,16 +1251,7 @@ def main():
     output = Path(args.output) if args.output else default
     output.write_text(render_page(program, warnings), encoding="utf-8")
     if args.json:
-        keep = ("id", "kind", "text", "priority", "part", "name")
-        data = {
-            "title": program["title"], "problem": program["problem"], "summary": program["summary"],
-            "questions": program["questions"], "edges": program["edges"],
-            "prds": [{"id": p["id"], "title": p["title"], "area": p["area"], "status": p["status"],
-                      "problem": p["doc"]["problem"], "summary": p["doc"]["summary"], "counts": p["counts"],
-                      "nodes": [{k: n[k] for k in keep if n.get(k) is not None} for n in p["graph"]["nodes"]],
-                      "edges": p["graph"]["edges"], "links": p["links"]} for p in prds],
-        }
-        Path(args.json).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        Path(args.json).write_text(json.dumps(export_json(program), indent=2) + "\n", encoding="utf-8")
     print(f"wrote {output}: {summary}")
     return 0
 

@@ -11,11 +11,11 @@ import re
 import subprocess
 import zlib
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, namedtuple
 
 try:
     import tomllib
-except ImportError:  # Python < 3.11
+except ImportError:  # Python < 3.11: let slopgraph.py's own version check explain, rather than failing on import
     tomllib = None
 
 KEYWORDS = set("""as async await break const continue crate dyn else enum extern false fn for if
@@ -40,6 +40,23 @@ BRANCH_TOKENS = {'if', 'while', 'for', 'loop', '&&', '||', '=>'}
 NOT_WRAPPER_CALLEES = {'default', 'from', 'try_from', 'into', 'try_into', 'as_ref', 'as_mut', 'borrow',
                        'borrow_mut', 'clone', 'to_owned', 'deref', 'deref_mut'}
 NOT_MODULE_FIRST = {'Self', 'Some', 'None', 'Ok', 'Err', 'Box', 'Vec', 'String', 'Option', 'Result'}
+SHINGLE = 5                # tokens per fingerprint window when comparing function bodies
+MAX_WRAPPER_TOKENS = 40    # a longer body is doing real work, not forwarding
+
+
+def _block_comment_end(text, pos):
+    """Index just past the (possibly nested) block comment starting at pos."""
+    depth, j, n = 1, pos + 2, len(text)
+    while j < n and depth:
+        if text.startswith('/*', j):
+            depth += 1
+            j += 2
+        elif text.startswith('*/', j):
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
 
 
 def lex(text):
@@ -67,16 +84,7 @@ def lex(text):
             pos = m.end()
             continue
         if g == 'bc':
-            depth, j = 1, pos + 2
-            while j < n and depth:
-                if text.startswith('/*', j):
-                    depth += 1
-                    j += 2
-                elif text.startswith('*/', j):
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
+            j = _block_comment_end(text, pos)
             s = text[pos:j]
             if (s.startswith('/**') and not s.startswith('/***') and s != '/**/') or s.startswith('/*!'):
                 docs.update(_IDENT_IN_DOC.findall(s))
@@ -86,14 +94,18 @@ def lex(text):
             close = '"' + m.group('h')
             j = text.find(close, m.end())
             j = n if j < 0 else j + len(close)
-            T.append('"raw"'); K.append('s'); P.append(pos)
+            T.append('"raw"')
+            K.append('s')
+            P.append(pos)
             pos = j
             continue
         kind = {'str': 's', 'chr': 'c', 'life': 'l', 'num': 'n', 'id': 'i', 'p': 'p'}[g]
         s = m.group()
         if kind == 'i' and s.startswith('r#'):
             s = s[2:]
-        T.append(s); K.append(kind); P.append(pos)
+        T.append(s)
+        K.append(kind)
+        P.append(pos)
         pos = m.end()
     nl = [i for i, ch in enumerate(text) if ch == '\n']
     L = [bisect_right(nl, p) + 1 for p in P]
@@ -163,6 +175,18 @@ def attr_is_test(a, test_cfgs):
     return v is False
 
 
+def _outside_angles(T, indexes):
+    """Yield the indexes whose token is not inside <...>; the angle brackets themselves are skipped."""
+    depth = 0
+    for k in indexes:
+        if T[k] == '<':
+            depth += 1
+        elif T[k] == '>':
+            depth -= 1
+        elif depth == 0:
+            yield k
+
+
 class RustFile:
     def __init__(self, rel, text, test_cfgs):
         self.rel = rel
@@ -225,38 +249,11 @@ class RustFile:
                         attrs.append(a)
                     i = close + 1
                     continue
-            vis = None
-            if t == 'pub' and K[i] == 'i':
-                vis = 'pub'
-                i += 1
-                if i < end and T[i] == '(' and i in mate:
-                    vis = 'pub(' + ''.join(T[i + 1:mate[i]]) + ')'
-                    i = mate[i] + 1
-                if i >= end:
-                    break
-                t = T[i]
-            quals = set()
-            while i < end and K[i] == 'i' and T[i] in ('default', 'async', 'unsafe', 'extern', 'const', 'safe', 'auto'):
-                if T[i] == 'const' and not (i + 1 < end and T[i + 1] in ('fn', 'unsafe', 'async', 'extern')):
-                    break
-                if T[i] in ('default', 'auto', 'safe') and not (i + 1 < end and T[i + 1] in ('fn', 'unsafe', 'async', 'trait', 'impl', 'extern', 'const')):
-                    break
-                if T[i] == 'extern':
-                    j = i + 1
-                    if j < end and T[j] == 'crate':
-                        break
-                    if j < end and K[j] == 's':
-                        j += 1
-                    if j < end and T[j] == '{' and j in mate:
-                        i = mate[j] + 1
-                        quals = None
-                        break
-                    quals.add('extern')
-                    i = j
-                    continue
-                quals.add(T[i])
-                i += 1
-            if quals is None:
+            i, vis = self._visibility(i, end)
+            if i >= end:
+                break
+            i, quals = self._qualifiers(i, end)
+            if quals is None:  # an `extern { ... }` block was skipped whole
                 attrs = []
                 continue
             if i >= end:
@@ -270,24 +267,7 @@ class RustFile:
             if t == 'fn':
                 i = self._fn(i, end, ctx, attrs, vis, quals, in_test)
             elif t == 'mod' and i + 2 < end and K[i + 1] == 'i':
-                name = T[i + 1]
-                if T[i + 2] == ';':
-                    path_attr = None
-                    for a in attrs:
-                        m = re.match(r'path = "(.*)"', a)
-                        if m:
-                            path_attr = m.group(1)
-                    self.mod_decls.append(dict(name=name, suffix=ctx['suffix'], in_test=in_test,
-                                               path_attr=path_attr, line=self.L[i], vis=vis))
-                    i += 3
-                elif T[i + 2] == '{' and (i + 2) in mate:
-                    o, c = i + 2, mate[i + 2]
-                    sub = dict(ctx, suffix=ctx['suffix'] + (name,), in_test=in_test)
-                    self.inline_mods.append((o, c, sub['suffix'], in_test))
-                    self.parse_items(o + 1, c, sub)
-                    i = c + 1
-                else:
-                    i += 1
+                i = self._mod(i, end, ctx, attrs, vis, in_test)
             elif t == 'use':
                 j = self._skip_to(i + 1, end, {';'})
                 self.uses.append((self.parse_use(i + 1, j), i, ctx['suffix'], in_test, vis))
@@ -296,76 +276,153 @@ class RustFile:
             elif t == 'impl':
                 i = self._impl(i, end, ctx, in_test)
             elif t == 'trait' and i + 1 < end and K[i + 1] == 'i':
-                name = T[i + 1]
-                j = self._skip_to(i + 2, end, {'{', ';'})
-                self.traits.append(dict(name=name, line=self.L[i], vis=vis, in_test=in_test))
-                if j < end and T[j] == '{' and j in mate:
-                    self.parse_items(j + 1, mate[j], dict(ctx, owner=name, trait=None, in_trait_def=True, in_test=in_test))
-                    i = mate[j] + 1
-                else:
-                    i = j + 1
+                i = self._trait(i, end, ctx, vis, in_test)
             elif t in ('struct', 'enum', 'union') and i + 1 < end and K[i + 1] == 'i' and T[i + 1] not in KEYWORDS:
-                self.items.append(dict(kind=t, name=T[i + 1], line=self.L[i], vis=vis, in_test=in_test,
-                                       attrs=attrs, owner=None))
-                j = i + 2
-                while j < end:
-                    if T[j] in ('(', '[') and j in mate:
-                        j = mate[j] + 1
-                        continue
-                    if T[j] == '{' and j in mate:
-                        j = mate[j]
-                        break
-                    if T[j] == ';':
-                        break
-                    j += 1
-                i = j + 1
+                i = self._type_item(i, end, attrs, vis, in_test)
             elif t in ('type', 'const', 'static') and i + 1 < end:
-                j = i + 1
-                if j < end and T[j] == 'mut':
-                    j += 1
-                if K[j] == 'i' and T[j] != '_' and not ctx['trait'] and not ctx['in_trait_def']:
-                    self.items.append(dict(kind=t, name=T[j], line=self.L[i], vis=vis, in_test=in_test,
-                                           attrs=attrs, owner=ctx['owner']))
-                i = self._skip_to(j, end, {';'}) + 1
+                i = self._alias_item(i, end, ctx, attrs, vis, in_test)
             elif t == 'macro_rules' and i + 2 < end and T[i + 1] == '!':
-                self.items.append(dict(kind='macro', name=T[i + 2], line=self.L[i], vis=vis, in_test=in_test,
-                                       attrs=attrs, owner=None))
-                j = i + 3
-                if j < end and T[j] in ('{', '(', '[') and j in mate:
-                    j = mate[j] + 1
-                if j < end and T[j] == ';':
-                    j += 1
-                i = j
+                i = self._macro_rules(i, end, attrs, vis, in_test)
             elif t == 'extern' and i + 1 < end and T[i + 1] == 'crate':
                 i = self._skip_to(i, end, {';'}) + 1
             elif K[i] == 'i' and i + 1 < end and (T[i + 1] == '!' or T[i + 1] == '::'):
-                # item-level macro invocation, possibly path-qualified: foo! { ... } / a::b!(...);
-                j = i
-                while j + 2 < end and T[j + 1] == '::' and K[j + 2] == 'i':
-                    j += 2
-                if j + 1 < end and T[j + 1] == '!':
-                    mac = T[j]
-                    k = j + 2
-                    if k < end and T[k] in ('{', '(', '[') and k in mate:
-                        if T[k] == '{':
-                            self.parse_items(k + 1, mate[k], dict(ctx, in_test=in_test))
-                        elif mac == 'include' and k + 1 < end and self.K[k + 1] == 's':
-                            pass
-                        if mac == 'include':
-                            m = re.search(r'"(.*?)"', ' '.join(T[k:mate[k]]))
-                            if m:
-                                self.includes.append(m.group(1))
-                        k = mate[k] + 1
-                        if k < end and T[k] == ';':
-                            k += 1
-                    i = k
-                else:
-                    i = j + 1
+                i = self._item_macro(i, end, ctx, in_test)
             elif t == '{' and i in mate:
                 i = mate[i] + 1
             else:
                 i += 1
             attrs = []
+
+    def _visibility(self, i, end):
+        """Parse `pub` or `pub(...)`; return (index after it, its text or None)."""
+        T, K, mate = self.T, self.K, self.mate
+        if not (T[i] == 'pub' and K[i] == 'i'):
+            return i, None
+        vis = 'pub'
+        i += 1
+        if i < end and T[i] == '(' and i in mate:
+            vis = 'pub(' + ''.join(T[i + 1:mate[i]]) + ')'
+            i = mate[i] + 1
+        return i, vis
+
+    def _qualifiers(self, i, end):
+        """Skip `async`, `unsafe`, `const`, `extern "C"` and friends before an item.
+
+        Returns (index, qualifier set); the set is None when they opened an `extern { ... }` block,
+        which is skipped whole."""
+        T, K, mate = self.T, self.K, self.mate
+        quals = set()
+        while i < end and K[i] == 'i' and T[i] in ('default', 'async', 'unsafe', 'extern', 'const', 'safe', 'auto'):
+            if T[i] == 'const' and not (i + 1 < end and T[i + 1] in ('fn', 'unsafe', 'async', 'extern')):
+                break
+            if T[i] in ('default', 'auto', 'safe') and not (i + 1 < end and T[i + 1] in ('fn', 'unsafe', 'async', 'trait', 'impl', 'extern', 'const')):
+                break
+            if T[i] == 'extern':
+                j = i + 1
+                if j < end and T[j] == 'crate':
+                    break
+                if j < end and K[j] == 's':
+                    j += 1
+                if j < end and T[j] == '{' and j in mate:
+                    return mate[j] + 1, None
+                quals.add('extern')
+                i = j
+                continue
+            quals.add(T[i])
+            i += 1
+        return i, quals
+
+    def _mod(self, i, end, ctx, attrs, vis, in_test):
+        T, mate = self.T, self.mate
+        name = T[i + 1]
+        if T[i + 2] == ';':
+            path_attr = None
+            for a in attrs:
+                m = re.match(r'path = "(.*)"', a)
+                if m:
+                    path_attr = m.group(1)
+            self.mod_decls.append(dict(name=name, suffix=ctx['suffix'], in_test=in_test,
+                                       path_attr=path_attr, line=self.L[i], vis=vis))
+            return i + 3
+        if T[i + 2] == '{' and (i + 2) in mate:
+            o, c = i + 2, mate[i + 2]
+            sub = dict(ctx, suffix=ctx['suffix'] + (name,), in_test=in_test)
+            self.inline_mods.append((o, c, sub['suffix'], in_test))
+            self.parse_items(o + 1, c, sub)
+            return c + 1
+        return i + 1
+
+    def _trait(self, i, end, ctx, vis, in_test):
+        T, mate = self.T, self.mate
+        name = T[i + 1]
+        j = self._skip_to(i + 2, end, {'{', ';'})
+        self.traits.append(dict(name=name, line=self.L[i], vis=vis, in_test=in_test))
+        if j < end and T[j] == '{' and j in mate:
+            self.parse_items(j + 1, mate[j], dict(ctx, owner=name, trait=None, in_trait_def=True, in_test=in_test))
+            return mate[j] + 1
+        return j + 1
+
+    def _type_item(self, i, end, attrs, vis, in_test):
+        """struct, enum or union: record the name and skip the body."""
+        T, mate = self.T, self.mate
+        self.items.append(dict(kind=T[i], name=T[i + 1], line=self.L[i], vis=vis, in_test=in_test,
+                               attrs=attrs, owner=None))
+        j = i + 2
+        while j < end:
+            if T[j] in ('(', '[') and j in mate:
+                j = mate[j] + 1
+                continue
+            if T[j] == '{' and j in mate:
+                j = mate[j]
+                break
+            if T[j] == ';':
+                break
+            j += 1
+        return j + 1
+
+    def _alias_item(self, i, end, ctx, attrs, vis, in_test):
+        """type, const or static: record the name, except for associated items of a trait or trait impl."""
+        T, K = self.T, self.K
+        j = i + 1
+        if j < end and T[j] == 'mut':
+            j += 1
+        if K[j] == 'i' and T[j] != '_' and not ctx['trait'] and not ctx['in_trait_def']:
+            self.items.append(dict(kind=T[i], name=T[j], line=self.L[i], vis=vis, in_test=in_test,
+                                   attrs=attrs, owner=ctx['owner']))
+        return self._skip_to(j, end, {';'}) + 1
+
+    def _macro_rules(self, i, end, attrs, vis, in_test):
+        T, mate = self.T, self.mate
+        self.items.append(dict(kind='macro', name=T[i + 2], line=self.L[i], vis=vis, in_test=in_test,
+                               attrs=attrs, owner=None))
+        j = i + 3
+        if j < end and T[j] in ('{', '(', '[') and j in mate:
+            j = mate[j] + 1
+        if j < end and T[j] == ';':
+            j += 1
+        return j
+
+    def _item_macro(self, i, end, ctx, in_test):
+        """An item-level macro invocation, possibly path-qualified: foo! { ... } or a::b!(...);"""
+        T, K, mate = self.T, self.K, self.mate
+        j = i
+        while j + 2 < end and T[j + 1] == '::' and K[j + 2] == 'i':
+            j += 2
+        if not (j + 1 < end and T[j + 1] == '!'):
+            return j + 1
+        mac = T[j]
+        k = j + 2
+        if k < end and T[k] in ('{', '(', '[') and k in mate:
+            if T[k] == '{':
+                self.parse_items(k + 1, mate[k], dict(ctx, in_test=in_test))
+            if mac == 'include':
+                m = re.search(r'"(.*?)"', ' '.join(T[k:mate[k]]))
+                if m:
+                    self.includes.append(m.group(1))
+            k = mate[k] + 1
+            if k < end and T[k] == ';':
+                k += 1
+        return k
 
     def parse_use(self, a, b):
         T, K, mate = self.T, self.K, self.mate
@@ -432,38 +489,24 @@ class RustFile:
                 j += 1
         hdr_start = j
         body = self._skip_to(j, end, {'{', ';'})
-        hdr = list(range(hdr_start, body))
-        depth, for_at, where_at = 0, None, None
-        for k in hdr:
-            if T[k] == '<':
-                depth += 1
-            elif T[k] == '>':
-                depth -= 1
-            elif depth == 0 and T[k] == 'for' and not (k + 1 < body and T[k + 1] == '<') and for_at is None:
+        for_at, where_at = None, None
+        for k in _outside_angles(T, range(hdr_start, body)):
+            if T[k] == 'for' and not (k + 1 < body and T[k + 1] == '<') and for_at is None:
                 for_at = k
-            elif depth == 0 and T[k] == 'where' and where_at is None:
+            elif T[k] == 'where' and where_at is None:
                 where_at = k
         stop = where_at if where_at is not None else body
 
         def last_name(rng):
-            d, name = 0, None
-            for k in rng:
-                if T[k] == '<':
-                    d += 1
-                elif T[k] == '>':
-                    d -= 1
-                elif d == 0 and K[k] == 'i' and T[k] not in ('dyn', 'mut', 'impl', 'for', 'unsafe', 'const'):
+            name = None
+            for k in _outside_angles(T, rng):
+                if K[k] == 'i' and T[k] not in ('dyn', 'mut', 'impl', 'for', 'unsafe', 'const'):
                     name = T[k]
             return name
 
         def first_type(rng):
-            d = 0
-            for k in rng:
-                if T[k] == '<':
-                    d += 1
-                elif T[k] == '>':
-                    d -= 1
-                elif d == 0 and K[k] == 'i' and T[k] not in ('dyn', 'mut', 'impl', 'unsafe', 'const'):
+            for k in _outside_angles(T, rng):
+                if K[k] == 'i' and T[k] not in ('dyn', 'mut', 'impl', 'unsafe', 'const'):
                     # take the last segment of a path a::b::C
                     m = k
                     while m + 2 < len(T) and T[m + 1] == '::' and K[m + 2] == 'i':
@@ -476,7 +519,7 @@ class RustFile:
             ty_rng = range(for_at + 1, stop)
             ty = first_type(ty_rng)
             ty_toks = [T[k] for k in ty_rng if T[k] not in ('&', 'mut') and K[k] != 'l']
-            blanket = bool(ty_toks) and len(ty_toks) == 1 and ty_toks[0] in generics
+            blanket = len(ty_toks) == 1 and ty_toks[0] in generics
         else:
             trait = None
             ty = first_type(range(hdr_start, stop))
@@ -563,8 +606,15 @@ class RustFile:
 
     # ---------- per-function facts
     def fn_facts(self, f):
-        T, K = self.T, self.K
         a, b = f['open'] + 1, f['close']
+        cc, depth, swallowed = self._branches_and_swallows(a, b)
+        ntok, shingles, fp = self._fingerprint(a, b)
+        return dict(cc=cc, depth=depth, ntok=ntok, swallow=swallowed, shingles=shingles, fp=fp,
+                    wrapper=self._wrapper(f, a, b))
+
+    def _branches_and_swallows(self, a, b):
+        """Cyclomatic complexity, deepest brace nesting, and counts of error-swallowing patterns in tokens a..b."""
+        T, K = self.T, self.K
         body = range(a, b)
         cc, depth, maxd = 1, 0, 0
         sw = Counter()
@@ -597,6 +647,12 @@ class RustFile:
                     sw['let_underscore'] += 1
                 elif t in ('todo', 'unimplemented') and k + 1 < b and T[k + 1] == '!':
                     sw['stub'] += 1
+        return cc, maxd, dict(sw)
+
+    def _fingerprint(self, a, b):
+        """Token count, shingle set and hash of tokens a..b with local names normalised away."""
+        T, K = self.T, self.K
+        body = range(a, b)
         # Type-2 clone normalisation: lowercase identifiers in value position (bindings, params,
         # match-arm captures, closure args) are renamed positionally; method/field/path/macro
         # names and calls keep their spelling so different APIs never collide.
@@ -615,11 +671,10 @@ class RustFile:
                 t = "'"
             norm.append(t)
         sh = set()
-        for k in range(len(norm) - 4):
-            sh.add(zlib.crc32('\x00'.join(norm[k:k + 5]).encode()))
+        for k in range(len(norm) - SHINGLE + 1):
+            sh.add(zlib.crc32('\x00'.join(norm[k:k + SHINGLE]).encode()))
         fp = hashlib.sha1('\x00'.join(norm).encode()).hexdigest()[:16]
-        return dict(cc=cc, depth=maxd, ntok=len(norm), swallow=dict(sw), shingles=sh, fp=fp,
-                    wrapper=self._wrapper(f, a, b))
+        return len(norm), sh, fp
 
     def _wrapper(self, f, a, b):
         """Detect a body that only forwards its parameters to one other call."""
@@ -627,7 +682,7 @@ class RustFile:
         toks = list(range(a, b))
         if toks and T[toks[-1]] == ';':
             toks = toks[:-1]
-        if not toks or len(toks) > 40:
+        if not toks or len(toks) > MAX_WRAPPER_TOKENS:
             return None
         if T[toks[0]] == 'return':
             toks = toks[1:]
@@ -723,9 +778,20 @@ class RustFile:
 
 AUX_CRATE = re.compile(r'(^|[-_])(tests?|bench(es)?|examples?|stress[-_]?test|fuzz|xtask)($|[-_])')
 TEST_PATH = re.compile(r'(^|/)(tests|benches|examples|fuzz|testing)/')
+DEP_SECTIONS = (('dependencies', False), ('dev-dependencies', True), ('build-dependencies', True))
+TARGET_DEP_SECTIONS = DEP_SECTIONS[:2]  # build-dependencies under [target.*] are not read
+
+# IR rows for every parsed file, in parse order.
+Rows = namedtuple('Rows', 'files fns traits impls items')
+
+
+def _norm(d, p):
+    return os.path.normpath(os.path.join(d, p) if d else p).replace(os.sep, '/')
 
 
 def _git_files(repo):
+    # Tracked files only, so build output and vendored trees stay out; outside a git repo (or without
+    # git) fall back to walking the tree.
     try:
         out = subprocess.run(['git', '-C', repo, 'ls-files', '-z', '--', '*.rs', '*Cargo.toml'],
                              capture_output=True, check=True).stdout.decode()
@@ -747,15 +813,58 @@ def detect(repo):
     return os.path.exists(os.path.join(repo, 'Cargo.toml'))
 
 
-def build(repo, config):
-    test_cfgs = config.get('rust_test_cfgs', ['test', 'loom', 'fuzzing', 'bench', 'docsrs', 'doc'])
-    exclude = [re.compile(p) for p in config.get('exclude', [])]
-    all_files = [f.replace(os.sep, '/') for f in _git_files(repo)]
-    all_files = [f for f in all_files if not any(p.search(f) for p in exclude)]
-    rs_files = sorted(f for f in all_files if f.endswith('.rs'))
-    rs_set = set(rs_files)
+# ---- crates
 
-    # crates
+def _add_deps(deps, table, sections):
+    """Record each dependency named in `table`; a name stays dev-only (True) until a normal section needs it."""
+    for section, dev in sections:
+        for name, spec in (table.get(section) or {}).items():
+            real = spec.get('package', name) if isinstance(spec, dict) else name
+            deps[real] = deps.get(real, True) and dev
+
+
+def _crate_deps(data):
+    deps = {}
+    _add_deps(deps, data, DEP_SECTIONS)
+    for target in (data.get('target') or {}).values():
+        _add_deps(deps, target, TARGET_DEP_SECTIONS)
+    return deps
+
+
+def _crate_roots(data, d, rs_files, rs_set):
+    """(file, kind, is_test) for every entry point Cargo would build for the crate in directory d."""
+    roots = []
+    lib = (data.get('lib') or {}).get('path') or 'src/lib.rs'
+    if _norm(d, lib) in rs_set:
+        roots.append((_norm(d, lib), 'lib', False))
+    for b in data.get('bin') or []:
+        if b.get('path'):
+            roots.append((_norm(d, b['path']), 'bin', False))
+    main_rs = _norm(d, 'src/main.rs')
+    if main_rs in rs_set and not any(r[0] == main_rs for r in roots):
+        roots.append((main_rs, 'bin', False))
+    for kind, folder in (('bin', 'src/bin'), ('test', 'tests'), ('bench', 'benches'), ('example', 'examples')):
+        if kind != 'bin':  # [[bin]] tables were read above
+            for target in data.get(kind) or []:
+                if target.get('path'):
+                    roots.append((_norm(d, target['path']), kind, True))
+        prefix = _norm(d, folder) + '/'
+        for f in rs_files:
+            if not f.startswith(prefix):
+                continue
+            rest = f[len(prefix):]
+            is_entry = '/' not in rest or (rest.endswith('/main.rs') and rest.count('/') == 1)
+            if is_entry and not any(r[0] == f for r in roots):
+                roots.append((f, kind, kind != 'bin'))
+    if _norm(d, 'build.rs') in rs_set:
+        roots.append((_norm(d, 'build.rs'), 'build', True))
+    return roots
+
+
+def find_crates(repo, all_files, rs_files, config):
+    """Read every Cargo.toml that declares a package: its dependencies and build entry points."""
+    rs_set = set(rs_files)
+    aux_patterns = [re.compile(x) for x in config.get('aux_crates', [])]
     crates = {}
     for f in all_files:
         if not f.endswith('Cargo.toml') or tomllib is None:
@@ -768,58 +877,25 @@ def build(repo, config):
         pkg = data.get('package')
         if not pkg or 'name' not in pkg:
             continue
-        d = os.path.dirname(f)
         name = pkg['name']
-        deps = {}
-        for sect, dev in (('dependencies', False), ('dev-dependencies', True), ('build-dependencies', True)):
-            for dn, spec in (data.get(sect) or {}).items():
-                real = spec.get('package', dn) if isinstance(spec, dict) else dn
-                deps[real] = deps.get(real, True) and dev
-        for tsect in ('target',):
-            for _, tdata in (data.get(tsect) or {}).items():
-                for sect, dev in (('dependencies', False), ('dev-dependencies', True)):
-                    for dn, spec in (tdata.get(sect) or {}).items():
-                        real = spec.get('package', dn) if isinstance(spec, dict) else dn
-                        deps[real] = deps.get(real, True) and dev
-        roots = []
-        lib = (data.get('lib') or {}).get('path') or 'src/lib.rs'
-        if _norm(d, lib) in rs_set:
-            roots.append((_norm(d, lib), 'lib', False))
-        has_lib = bool(roots)
-        for b in data.get('bin') or []:
-            if b.get('path'):
-                roots.append((_norm(d, b['path']), 'bin', False))
-        if _norm(d, 'src/main.rs') in rs_set and not any(r[0] == _norm(d, 'src/main.rs') for r in roots):
-            roots.append((_norm(d, 'src/main.rs'), 'bin', False))
-        for kind, sub in (('bin', 'src/bin'), ('test', 'tests'), ('bench', 'benches'), ('example', 'examples')):
-            for t in ((data.get(kind) or []) if kind != 'bin' else []):
-                if t.get('path'):
-                    roots.append((_norm(d, t['path']), kind, True))
-            prefix = _norm(d, sub) + '/'
-            for f2 in rs_files:
-                if f2.startswith(prefix):
-                    rest = f2[len(prefix):]
-                    if '/' not in rest or rest.endswith('/main.rs') and rest.count('/') == 1:
-                        if not any(r[0] == f2 for r in roots):
-                            roots.append((f2, kind, kind != 'bin'))
-        if _norm(d, 'build.rs') in rs_set:
-            roots.append((_norm(d, 'build.rs'), 'build', True))
-        crates[name] = dict(name=name, ident=name.replace('-', '_'), dir=d, deps=deps, roots=roots,
-                            has_lib=has_lib, aux=bool(AUX_CRATE.search(name)) or any(
-                                p.search(name) for p in [re.compile(x) for x in config.get('aux_crates', [])]))
+        roots = _crate_roots(data, os.path.dirname(f), rs_files, rs_set)
+        crates[name] = dict(name=name, ident=name.replace('-', '_'), dir=os.path.dirname(f), deps=_crate_deps(data),
+                            roots=roots, has_lib=any(r[1] == 'lib' for r in roots),
+                            aux=bool(AUX_CRATE.search(name)) or any(p.search(name) for p in aux_patterns))
+    return crates
 
-    ws_idents = {c['ident']: c['name'] for c in crates.values()}
 
-    def crate_of(f):
-        best = None
-        for c in crates.values():
-            d = c['dir']
-            if d == '' or f.startswith(d + '/'):
-                if best is None or len(d) > len(best['dir']):
-                    best = c
-        return best
+def crate_of(crates, f):
+    """The crate whose directory most closely contains file f, or None."""
+    best = None
+    for c in crates.values():
+        d = c['dir']
+        if (d == '' or f.startswith(d + '/')) and (best is None or len(d) > len(best['dir'])):
+            best = c
+    return best
 
-    # parse
+
+def parse_files(repo, rs_files, test_cfgs):
     parsed = {}
     for f in rs_files:
         try:
@@ -828,75 +904,111 @@ def build(repo, config):
         except OSError:
             continue
         parsed[f] = RustFile(f, text, test_cfgs)
+    return parsed
 
-    # module tree
-    modpath, kind_of, test_of = {}, {}, {}
-    known = {}  # 'a::b' -> file
-    queue = []
-    for c in crates.values():
-        for (f, kind, is_test) in c['roots']:
-            if f not in parsed or f in modpath:
+
+# ---- module tree and path resolution
+
+class ModuleTree:
+    """Where each parsed file sits in its crate's module tree: module path, kind and test-ness."""
+
+    def __init__(self, crates, parsed):
+        self.modpath, self.kind_of, self.test_of = {}, {}, {}
+        self.known = {}  # 'a::b' -> file
+        self._walk(parsed, self._add_roots(crates, parsed))
+        for f, mp in self.modpath.items():
+            self.known.setdefault('::'.join(mp), f)
+        self._add_orphans(crates, parsed)
+        for f in parsed:
+            if TEST_PATH.search(f) or parsed[f].file_test:
+                self.test_of[f] = True
+
+    def _add_roots(self, crates, parsed):
+        queue = []
+        for c in crates.values():
+            for (f, kind, is_test) in c['roots']:
+                if f not in parsed or f in self.modpath:
+                    continue
+                if kind == 'lib' or (kind == 'bin' and not c['has_lib'] and f.endswith('src/main.rs')):
+                    mp = (c['ident'],)
+                else:
+                    stem = os.path.splitext(os.path.basename(f))[0]
+                    if stem == 'main':
+                        stem = os.path.basename(os.path.dirname(f))
+                    mp = (c['ident'], '<%s:%s>' % (kind, stem))
+                self.modpath[f], self.kind_of[f], self.test_of[f] = mp, kind, is_test or c['aux']
+                queue.append((f, True))
+        return queue
+
+    def _walk(self, parsed, queue):
+        """Follow `mod` declarations and `include!`s from each root, claiming the files they name."""
+        modpath, kind_of, test_of, known = self.modpath, self.kind_of, self.test_of, self.known
+        while queue:
+            f, is_root = queue.pop()
+            pf = parsed[f]
+            mp = modpath[f]
+            base = os.path.dirname(f) if is_root else os.path.join(os.path.dirname(f), os.path.splitext(os.path.basename(f))[0])
+            for (_, _, suf, _) in pf.inline_mods:
+                known.setdefault('::'.join(mp + suf), f)
+            for inc in pf.includes:
+                g = os.path.normpath(os.path.join(os.path.dirname(f), inc)).replace(os.sep, '/')
+                if g in parsed and g not in modpath:
+                    modpath[g], kind_of[g], test_of[g] = mp, kind_of[f], test_of[f]
+            for d in pf.mod_decls:
+                child_mp = mp + tuple(d['suffix']) + (d['name'],)
+                if d['path_attr']:
+                    cands = [os.path.normpath(os.path.join(os.path.dirname(f), *d['suffix'], d['path_attr']))]
+                    child_root = True
+                else:
+                    bd = os.path.join(base, *d['suffix'])
+                    cands = [os.path.join(bd, d['name'] + '.rs'), os.path.join(bd, d['name'], 'mod.rs')]
+                    child_root = None
+                for cand in cands:
+                    cand = cand.replace(os.sep, '/')
+                    if cand in parsed:
+                        if cand not in modpath:
+                            modpath[cand] = child_mp
+                            kind_of[cand] = kind_of[f]
+                            test_of[cand] = test_of[f] or d['in_test'] or parsed[cand].file_test
+                            queue.append((cand, child_root if child_root is not None else cand.endswith('/mod.rs')))
+                        known.setdefault('::'.join(child_mp), cand)
+                        break
+
+    def _add_orphans(self, crates, parsed):
+        """.rs files never reached via mod/include still get a best-guess module path."""
+        for f in parsed:
+            if f in self.modpath:
                 continue
-            if kind == 'lib':
-                mp = (c['ident'],)
-            elif kind == 'bin' and not c['has_lib'] and f.endswith('src/main.rs'):
-                mp = (c['ident'],)
-            else:
-                stem = os.path.splitext(os.path.basename(f))[0]
-                if stem == 'main':
-                    stem = os.path.basename(os.path.dirname(f))
-                mp = (c['ident'], '<%s:%s>' % (kind, stem))
-            modpath[f], kind_of[f], test_of[f] = mp, kind, is_test or c['aux']
-            queue.append((f, True))
-    while queue:
-        f, is_root = queue.pop()
-        pf = parsed[f]
-        mp = modpath[f]
-        base = os.path.dirname(f) if is_root else os.path.join(os.path.dirname(f), os.path.splitext(os.path.basename(f))[0])
-        for (o, c, suf, t) in pf.inline_mods:
-            known.setdefault('::'.join(mp + suf), f)
-        for inc in pf.includes:
-            g = os.path.normpath(os.path.join(os.path.dirname(f), inc)).replace(os.sep, '/')
-            if g in parsed and g not in modpath:
-                modpath[g], kind_of[g], test_of[g] = mp, kind_of[f], test_of[f]
-        for d in pf.mod_decls:
-            child_mp = mp + tuple(d['suffix']) + (d['name'],)
-            if d['path_attr']:
-                cands = [os.path.normpath(os.path.join(os.path.dirname(f), *d['suffix'], d['path_attr']))]
-                child_root = True
-            else:
-                bd = os.path.join(base, *d['suffix'])
-                cands = [os.path.join(bd, d['name'] + '.rs'), os.path.join(bd, d['name'], 'mod.rs')]
-                child_root = None
-            for cand in cands:
-                cand = cand.replace(os.sep, '/')
-                if cand in parsed:
-                    if cand not in modpath:
-                        modpath[cand] = child_mp
-                        kind_of[cand] = kind_of[f]
-                        test_of[cand] = test_of[f] or d['in_test'] or parsed[cand].file_test
-                        queue.append((cand, child_root if child_root is not None else cand.endswith('/mod.rs')))
-                    known.setdefault('::'.join(child_mp), cand)
-                    break
-    for f, mp in modpath.items():
-        known.setdefault('::'.join(mp), f)
-    # orphans: .rs files never reached via mod/include
-    for f in parsed:
-        if f in modpath:
-            continue
-        c = crate_of(f)
-        ident = c['ident'] if c else '_'
-        rel = f[len(c['dir']) + 1:] if c and c['dir'] else f
-        segs = [s for s in re.sub(r'(^src/|\.rs$|/mod\.rs$)', '', rel).split('/') if s]
-        modpath[f] = (ident,) + tuple(segs)
-        kind_of[f] = 'orphan'
-        test_of[f] = bool(TEST_PATH.search(f)) or (c is not None and c['aux'])
-    for f in parsed:
-        if TEST_PATH.search(f) or parsed[f].file_test:
-            test_of[f] = True
+            c = crate_of(crates, f)
+            ident = c['ident'] if c else '_'
+            rel = f[len(c['dir']) + 1:] if c and c['dir'] else f
+            segs = [s for s in re.sub(r'(^src/|\.rs$|/mod\.rs$)', '', rel).split('/') if s]
+            self.modpath[f] = (ident,) + tuple(segs)
+            self.kind_of[f] = 'orphan'
+            self.test_of[f] = bool(TEST_PATH.search(f)) or (c is not None and c['aux'])
 
-    # resolution
-    def resolve(segs, cur_mp, cur_crate):
+
+class PathResolver:
+    """Turns a path as written in source into the module, and so the file, it lands in."""
+
+    def __init__(self, crates, parsed, tree):
+        self.known = tree.known
+        self.ws_idents = {c['ident']: c['name'] for c in crates.values()}
+        # `pub use child::Item` re-exports: a reference to facade::Item really lands in the child file.
+        # Following them keeps mod.rs facades from soaking up every edge and hiding cycles behind them.
+        self.reexports = {}
+        for f, pf in parsed.items():
+            c = crate_of(crates, f)
+            cid = c['ident'] if c else tree.modpath[f][0]
+            for paths, _, suf, _, vis in pf.uses:
+                if not vis:
+                    continue
+                for segs in paths:
+                    r = self.resolve(segs, tree.modpath[f] + tuple(suf), cid)
+                    if r and len(r[1]) == 1:
+                        self.reexports.setdefault('::'.join(tree.modpath[f] + tuple(suf)), {})[r[1][0]] = r[0]
+
+    def resolve(self, segs, cur_mp, cur_crate):
         if not segs:
             return None
         s0 = segs[0]
@@ -910,9 +1022,9 @@ def build(repo, config):
                 base, rest = base[:-1], rest[1:]
             if not base:
                 return None
-        elif s0 in ws_idents and s0 != cur_crate:
+        elif s0 in self.ws_idents and s0 != cur_crate:
             base, rest = (s0,), segs[1:]
-        elif s0 not in NOT_MODULE_FIRST and '::'.join(cur_mp + (s0,)) in known:
+        elif s0 not in NOT_MODULE_FIRST and '::'.join(cur_mp + (s0,)) in self.known:
             base, rest = cur_mp, segs
         elif s0 == cur_crate:
             base, rest = (cur_crate,), segs[1:]
@@ -921,109 +1033,118 @@ def build(repo, config):
         full = tuple(base) + tuple(rest)
         for n in range(len(full), 0, -1):
             key = '::'.join(full[:n])
-            if key in known:
+            if key in self.known:
                 return key, tuple(full[n:])
         return None
 
-    # `pub use child::Item` re-exports: a reference to facade::Item really lands in the child file.
-    # Following them keeps mod.rs facades from soaking up every edge and hiding cycles behind them.
-    reexports = {}
-    for f, pf in parsed.items():
-        c = crate_of(f)
-        cid = c['ident'] if c else modpath[f][0]
-        for paths, k, suf, t, vis in pf.uses:
-            if not vis:
-                continue
-            for segs in paths:
-                r = resolve(segs, modpath[f] + tuple(suf), cid)
-                if r and len(r[1]) == 1:
-                    reexports.setdefault('::'.join(modpath[f] + tuple(suf)), {})[r[1][0]] = r[0]
-
-    def follow(tgt, extra):
+    def follow(self, tgt, extra):
         for _ in range(4):
             if not extra:
                 break
-            nxt = reexports.get(tgt, {}).get(extra[0])
+            nxt = self.reexports.get(tgt, {}).get(extra[0])
             if not nxt or nxt == tgt:
                 break
             tgt = nxt
         return tgt
 
-    refs = Counter()
-    ref_lines = {}
-    ext = {}
-    files_out, fns_out, traits_out, impls_out, items_out = [], [], [], [], []
+
+# ---- references and IR rows
+
+def _file_refs(f, pf, tree, crate, resolver, refs, ref_lines):
+    """Count what `pf` references in other files; return how often it uses each external crate."""
+    mp = tree.modpath[f]
+    cid = crate['ident'] if crate else mp[0]
+    ftest = tree.test_of[f]
+    aliases = {}
+    ext_c = Counter()
+
+    def add(segs, scope_suffix, scope_test, line, is_use=False):
+        r = resolver.resolve(segs, mp + tuple(scope_suffix), cid)
+        if r is None and segs[0] in aliases:
+            base = aliases[segs[0]].split('::')
+            r = resolver.resolve(['crate'] + base[1:] + list(segs[1:]), (base[0],), base[0]) if base[0] == cid else None
+            r = r or (aliases[segs[0]], tuple(segs[1:]))
+        if r is None:
+            s0 = segs[0]
+            if crate and (s0 in crate['deps'] or s0.replace('_', '-') in crate['deps'] or s0 in ('std', 'core', 'alloc')):
+                ext_c[s0] += 1
+            return
+        tgt, extra = r
+        if is_use and not extra:
+            aliases[segs[-1]] = tgt
+        tgt = resolver.follow(tgt, extra)
+        if ftest or scope_test:
+            return
+        dst = tree.known.get(tgt)
+        if dst and dst != f:
+            refs[(f, dst)] += 1
+            ln = ref_lines.setdefault((f, dst), [])
+            if len(ln) < 3 and line not in ln:
+                ln.append(line)
+
+    for paths, k, suf, t, _vis in pf.uses:
+        for segs in paths:
+            add(segs, suf, t, pf.L[k], is_use=True)
+    for segs, k in pf.path_refs():
+        suf, t = pf.scope_at(k) if pf.inline_mods else ((), False)
+        add(segs, suf, t, pf.L[k])
+    return dict(ext_c)
+
+
+def _describe(rows, f, pf, tree, crate, test_cfgs):
+    """Append the IR rows for one parsed file: the file itself, then its fns, traits, impls and items."""
+    mp = tree.modpath[f]
+    ftest = tree.test_of[f]
+    rows.files.append(dict(path=f, lang='rust', module='::'.join(mp), crate=crate['ident'] if crate else mp[0],
+                           kind=tree.kind_of[f], is_test=ftest, loc=pf.loc, allow=dict(pf.allow),
+                           allow_file=dict(pf.allow_file)))
+    seen = Counter()
+    for fn in pf.fns:
+        facts = pf.fn_facts(fn)
+        owner = fn['owner'] or ''
+        base_id = '%s::%s%s' % (f, owner + '::' if owner else '', fn['name'])
+        seen[base_id] += 1
+        fid = base_id if seen[base_id] == 1 else '%s#%d' % (base_id, seen[base_id])
+        is_test = ftest or fn['in_test'] or any(attr_is_test(a, test_cfgs) for a in fn['attrs'])
+        rows.fns.append(dict(
+            id=fid, file=f, name=fn['name'], owner=fn['owner'], trait=fn['trait'],
+            in_trait_def=fn['in_trait_def'], vis=fn['vis'], line=fn['line'], end=fn['end'],
+            len=fn['end'] - fn['line'] + 1, params=len(fn['params']), has_self=fn['has_self'],
+            is_test=is_test, attrs=[a for a in fn['attrs'] if not a.startswith('doc')][:6],
+            module='::'.join(mp + tuple(fn['suffix'])), **facts))
+    for t in pf.traits:
+        rows.traits.append(dict(name=t['name'], file=f, line=t['line'], vis=t['vis'],
+                                is_test=ftest or t['in_test']))
+    for im in pf.impls:
+        rows.impls.append(dict(trait=im['trait'], type=im['type'], file=f, line=im['line'],
+                               is_test=ftest or im['in_test'], blanket=im['blanket']))
+    for it in pf.items:
+        rows.items.append(dict(kind=it['kind'], name=it['name'], file=f, line=it['line'], vis=it['vis'],
+                               is_test=ftest or it['in_test'], owner=it['owner'],
+                               attrs=[a for a in it['attrs'] if not a.startswith('doc')][:6]))
+
+
+def build(repo, config):
+    test_cfgs = config.get('rust_test_cfgs', ['test', 'loom', 'fuzzing', 'bench', 'docsrs', 'doc'])
+    exclude = [re.compile(p) for p in config.get('exclude', [])]
+    all_files = [f.replace(os.sep, '/') for f in _git_files(repo)]
+    all_files = [f for f in all_files if not any(p.search(f) for p in exclude)]
+    rs_files = sorted(f for f in all_files if f.endswith('.rs'))
+
+    crates = find_crates(repo, all_files, rs_files, config)
+    parsed = parse_files(repo, rs_files, test_cfgs)
+    tree = ModuleTree(crates, parsed)
+    resolver = PathResolver(crates, parsed, tree)
+
+    refs, ref_lines, ext = Counter(), {}, {}
+    rows = Rows([], [], [], [], [])
     ident_counts, doc_counts = Counter(), Counter()
     for f, pf in parsed.items():
-        mp = modpath[f]
-        c = crate_of(f)
-        cid = c['ident'] if c else mp[0]
-        ftest = test_of[f]
+        crate = crate_of(crates, f)
         ident_counts.update(pf.ident_counts)
         doc_counts.update(pf.doc_idents)
-        aliases = {}
-        ext_c = Counter()
-
-        def add(segs, scope_suffix, scope_test, line, is_use=False):
-            cur = mp + tuple(scope_suffix)
-            r = resolve(segs, cur, cid)
-            if r is None and segs[0] in aliases:
-                base = aliases[segs[0]].split('::')
-                r = resolve(['crate'] + base[1:] + list(segs[1:]), (base[0],), base[0]) if base[0] == cid else None
-                r = r or (aliases[segs[0]], tuple(segs[1:]))
-            if r is None:
-                s0 = segs[0]
-                if c and (s0 in c['deps'] or s0.replace('_', '-') in c['deps'] or s0 in ('std', 'core', 'alloc')):
-                    ext_c[s0] += 1
-                return None
-            tgt, extra = r
-            if is_use and not extra:
-                aliases[segs[-1]] = tgt
-            tgt = follow(tgt, extra)
-            if ftest or scope_test:
-                return tgt
-            dst = known.get(tgt)
-            if dst and dst != f:
-                refs[(f, dst)] += 1
-                ln = ref_lines.setdefault((f, dst), [])
-                if len(ln) < 3 and line not in ln:
-                    ln.append(line)
-            return tgt
-
-        for paths, k, suf, t, _vis in pf.uses:
-            for segs in paths:
-                add(segs, suf, t, pf.L[k], is_use=True)
-        for segs, k in pf.path_refs():
-            suf, t = pf.scope_at(k) if pf.inline_mods else ((), False)
-            add(segs, suf, t, pf.L[k])
-        ext[f] = dict(ext_c)
-
-        files_out.append(dict(path=f, lang='rust', module='::'.join(mp), crate=cid, kind=kind_of[f],
-                              is_test=ftest, loc=pf.loc, allow=dict(pf.allow), allow_file=dict(pf.allow_file)))
-        seen = Counter()
-        for fn in pf.fns:
-            facts = pf.fn_facts(fn)
-            owner = fn['owner'] or ''
-            base_id = '%s::%s%s' % (f, owner + '::' if owner else '', fn['name'])
-            seen[base_id] += 1
-            fid = base_id if seen[base_id] == 1 else '%s#%d' % (base_id, seen[base_id])
-            is_test = ftest or fn['in_test'] or any(attr_is_test(a, test_cfgs) for a in fn['attrs'])
-            fns_out.append(dict(
-                id=fid, file=f, name=fn['name'], owner=fn['owner'], trait=fn['trait'],
-                in_trait_def=fn['in_trait_def'], vis=fn['vis'], line=fn['line'], end=fn['end'],
-                len=fn['end'] - fn['line'] + 1, params=len(fn['params']), has_self=fn['has_self'],
-                is_test=is_test, attrs=[a for a in fn['attrs'] if not a.startswith('doc')][:6],
-                module='::'.join(mp + tuple(fn['suffix'])), **facts))
-        for t in pf.traits:
-            traits_out.append(dict(name=t['name'], file=f, line=t['line'], vis=t['vis'],
-                                   is_test=ftest or t['in_test']))
-        for im in pf.impls:
-            impls_out.append(dict(trait=im['trait'], type=im['type'], file=f, line=im['line'],
-                                  is_test=ftest or im['in_test'], blanket=im['blanket']))
-        for it in pf.items:
-            items_out.append(dict(kind=it['kind'], name=it['name'], file=f, line=it['line'], vis=it['vis'],
-                                  is_test=ftest or it['in_test'], owner=it['owner'],
-                                  attrs=[a for a in it['attrs'] if not a.startswith('doc')][:6]))
+        ext[f] = _file_refs(f, pf, tree, crate, resolver, refs, ref_lines)
+        _describe(rows, f, pf, tree, crate, test_cfgs)
 
     crate_edges = []
     for c in crates.values():
@@ -1034,13 +1155,9 @@ def build(repo, config):
         language='rust',
         crates=[dict(name=c['ident'], dir=c['dir'], aux=c['aux']) for c in crates.values()],
         crate_edges=crate_edges,
-        files=files_out,
+        files=rows.files,
         edges=[dict(src=s, dst=d, refs=n, lines=ref_lines.get((s, d), [])) for (s, d), n in refs.items()],
         ext_refs=ext,
-        fns=fns_out, traits=traits_out, impls=impls_out, items=items_out,
+        fns=rows.fns, traits=rows.traits, impls=rows.impls, items=rows.items,
         ident_counts=ident_counts, doc_ident_counts=doc_counts,
     )
-
-
-def _norm(d, p):
-    return os.path.normpath(os.path.join(d, p) if d else p).replace(os.sep, '/')
