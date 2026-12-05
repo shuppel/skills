@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that skills on disk, the plugin manifest and the READMEs agree.
+"""Check that skills and rubrics on disk, the plugin manifest and the READMEs agree.
 
 Run from anywhere: python3 scripts/check-skills.py
 Exits non-zero and lists every problem found. Standard library only.
@@ -12,6 +12,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SKILLS = REPO / "skills"
+RUBRICS = REPO / "rubrics"
+TIERS = ["S", "A", "B", "C", "D", "F"]
 
 
 def frontmatter_value(text, key):
@@ -21,6 +23,49 @@ def frontmatter_value(text, key):
         return None
     found = re.search(rf"^{key}:[ \t]*(.*)$", match.group(1), re.MULTILINE)
     return found.group(1).strip() if found else None
+
+
+def check_rubrics(problems):
+    """Check each rubrics/<name>.md is well formed and listed in both READMEs."""
+    if not RUBRICS.is_dir():
+        return 0
+    rubric_readme = RUBRICS / "README.md"
+    if not rubric_readme.exists():
+        problems.append("rubrics/README.md: missing")
+    top_readme = (REPO / "README.md").read_text(encoding="utf-8")
+    files = sorted(p for p in RUBRICS.glob("*.md") if p.name != "README.md")
+
+    for path in files:
+        rel = path.relative_to(REPO)
+        text = path.read_text(encoding="utf-8")
+        name = frontmatter_value(text, "name")
+        if name is None:
+            problems.append(f"{rel}: no `name:` in frontmatter")
+        elif name.strip("\"'") != path.stem:
+            problems.append(f"{rel}: name {name} does not match file name {path.stem}")
+        if frontmatter_value(text, "description") is None:
+            problems.append(f"{rel}: no `description:` in frontmatter")
+
+        section = re.search(r"^## Criteria\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE)
+        if not section:
+            problems.append(f"{rel}: no `## Criteria` section")
+        else:
+            criteria = re.split(r"^### ", section.group(1), flags=re.MULTILINE)[1:]
+            if not criteria:
+                problems.append(f"{rel}: no criteria (`### ` headings) under `## Criteria`")
+            if criteria and not any(c.splitlines()[0].rstrip().endswith("(core)") for c in criteria):
+                problems.append(f"{rel}: no criterion marked `(core)`")
+            for criterion in criteria:
+                title = criterion.splitlines()[0].strip()
+                found = re.findall(r"^- \*\*([SABCDF])\*\* \S", criterion, re.MULTILINE)
+                if found != TIERS:
+                    problems.append(f"{rel}: criterion '{title}' needs tiers {' '.join(TIERS)} in order, found {' '.join(found) or 'none'}")
+
+        if f"./rubrics/{path.name}" not in top_readme:
+            problems.append(f"README.md: no link to ./rubrics/{path.name}")
+        if rubric_readme.exists() and f"./{path.name}" not in rubric_readme.read_text(encoding="utf-8"):
+            problems.append(f"rubrics/README.md: no link to ./{path.name}")
+    return len(files)
 
 
 def main():
@@ -62,10 +107,12 @@ def main():
         elif f"./{name}/SKILL.md" not in bucket_readme.read_text(encoding="utf-8"):
             problems.append(f"skills/{bucket}/README.md: no link to ./{name}/SKILL.md")
 
+    rubric_count = check_rubrics(problems)
+
     if problems:
         print("\n".join(problems))
         return 1
-    print(f"ok: {len(on_disk)} skills, manifest and READMEs agree")
+    print(f"ok: {len(on_disk)} skills and {rubric_count} rubrics, manifest and READMEs agree")
     return 0
 
 
