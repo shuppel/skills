@@ -18,10 +18,11 @@
   ],
   "skills": [
     "./skills/engineering/code-like-art",
-    "./skills/engineering/copy-with-hooman",
     "./skills/engineering/eib2m",
     "./skills/engineering/slopgraph",
+    "./skills/art-design/copy-with-hooman",
     "./skills/art-design/motion-overlay-studio",
+    "./skills/art-design/show-dont-tell",
     "./skills/productivity/apply-rubric",
     "./skills/productivity/create-rubric",
     "./skills/productivity/grill-me-mega-mode",

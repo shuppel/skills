@@ -22,7 +22,6 @@ The tiers are qualitative on purpose. A descriptor is an anchor to judge the wor
 - **[writing](./writing.md)**: Prose, such as essays, emails, READMEs and reports. Audience fit, substance, structure, sentence craft, economy.
 - **[design](./design.md)**: Interfaces, pages, slides and graphics. Task fit, hierarchy and cognitive load, usability, accessibility, visual craft, character.
 - **[prd](./prd.md)**: Product requirements documents. Problem clarity, requirement quality, coverage, honesty about unknowns, traceability.
-- **[ui-copy](./ui-copy.md)**: The words in an interface. Clarity in the moment, voice, economy, consistency, fit. Copy no human wrote cannot pass C.
 
 ## Using one
 

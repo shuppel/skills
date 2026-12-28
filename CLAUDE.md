@@ -1,7 +1,7 @@
 Skills are organized into bucket folders under `skills/`:
 
 - `engineering/`: working on code, and keeping an agent honest while it does
-- `art-design/`: visual and motion work
+- `art-design/`: what people see: visual work, motion, and the words on a page
 - `productivity/`: general workflow tools, not tied to code or a domain
 - `product/`: deciding what to build
 
