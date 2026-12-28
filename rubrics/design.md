@@ -5,7 +5,7 @@ description: Grade visual and interface design, such as a UI, page, screen, slid
 
 # Design rubric
 
-Grades a design as something a specific person looks at and, usually, uses. Covers interfaces, pages, slides, posters and graphics, whether mocked up or built. For built work, grade what renders, not what the source says. It does not grade the business case, so use the prd rubric for that.
+Grades a design as something a specific person looks at and, usually, uses. Covers interfaces, pages, slides, posters and graphics, whether mocked up or built. For built work, grade what renders, not what the source says. It does not grade the business case (use the prd rubric) or the words in an interface (use the ui-copy rubric).
 
 ## Gates
 

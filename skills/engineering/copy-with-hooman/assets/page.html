@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<meta name="claude:search" content="A form for writing the words in a user interface. Each string has a text box with its context, and a preview of the screen fills in as the person types. The answers are sent back in one go.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#12141a);--ink:light-dark(#14161c,#f1f2f5);--soft:light-dark(#5a5f6d,#a5abba);--line:light-dark(#8b909e,#6c7282);--hair:light-dark(#dcdee5,#2c303b);--pencil:light-dark(#1746e0,#9db6ff);--on-pencil:light-dark(#fff,#0c1330);--stage:light-dark(#e3e9fb,#1c2440);--warn:light-dark(#a8290f,#ff9d85)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+html{scroll-padding-bottom:180px}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header,section,footer,.bar>div{width:min(1200px,100% - 2*max(5vw,16px));margin-inline:auto}
+header{padding-block:40px 24px}
+h1{margin:0;font-size:clamp(30px,5vw,46px);line-height:1.08;letter-spacing:-.02em;text-wrap:balance}
+header p{margin:10px 0 0;color:var(--soft);max-width:65ch}
+section{display:grid;gap:20px 48px;padding-block:28px 40px;border-top:1px solid var(--hair)}
+h2{margin:0;font-size:22px;line-height:1.2}
+.stage{background:var(--stage);border-radius:10px;padding:clamp(16px,3vw,36px);overflow:auto;contain:layout}
+@media(min-width:800px){
+  section.previewed{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .previewed h2{grid-column:1/-1}
+  .previewed .fields{grid-area:2/1}
+  .previewed .stage{grid-area:2/2;position:sticky;top:24px;align-self:start;max-height:calc(100vh - 130px)}
+}
+.slot+.slot{margin-top:30px}
+label{display:block;font-weight:650}
+.slot p{margin:2px 0 0;color:var(--soft);font-size:15px;max-width:60ch}
+.slot .note{color:var(--ink);border-radius:6px;background:var(--stage);padding:8px 12px;margin-top:8px}
+textarea{display:block;width:100%;margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit;font-size:19px;line-height:1.4;resize:none;overflow:hidden}
+textarea:focus-visible,button:focus-visible{outline:3px solid var(--pencil);outline-offset:1px}
+.under{display:grid;grid-template-columns:1fr auto;justify-items:start;gap:4px 16px;align-items:center;margin-top:8px;font-size:14px;color:var(--soft)}
+.under .warn{color:var(--warn)}
+.under .warn:empty,.under .count:empty{display:none}
+.under .count{grid-area:1/2;font-variant-numeric:tabular-nums}
+button{font:inherit;font-weight:650;min-height:44px;border-radius:6px;cursor:pointer}
+.keep{padding:0 12px;border:1px solid var(--line);background:none;color:var(--ink);font-size:14px;overflow-wrap:anywhere;text-align:left}
+.keep[aria-pressed=true]{background:var(--pencil);border-color:var(--pencil);color:var(--on-pencil)}
+footer{padding-block:28px 48px;border-top:1px solid var(--hair)}
+footer textarea{max-width:70ch}
+.bar{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding-block:12px}
+.bar>div{display:flex;gap:16px;align-items:center;justify-content:space-between}
+.bar p{margin:0}
+#send{padding:0 22px;border:0;background:var(--pencil);color:var(--on-pencil);flex:none}
+#send:disabled{opacity:.55;cursor:default}
+#reply{font:14px/1.45 ui-monospace,Menlo,Consolas,monospace;height:180px;overflow:auto}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <p id="audience"></p>
+</header>
+<main id="screens"></main>
+<footer>
+  <label for="message">Anything else to pass on?</label>
+  <textarea id="message" rows="2"></textarea>
+  <div id="handoff" hidden>
+    <br>
+    <label for="reply">Your copy, ready to paste into the chat</label>
+    <textarea id="reply" readonly></textarea>
+  </div>
+</footer>
+<div class="bar"><div>
+  <p id="progress" role="status"></p>
+  <button id="send" type="button">Send copy</button>
+</div></div>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+{
+const { request, served } = JSON.parse(document.getElementById('data').textContent);
+const slots = request.screens.flatMap(screen => screen.slots);
+const byId = id => document.getElementById(id);
+
+// Unsent words survive a reload. The key holds the whole request, so a changed
+// request never picks up answers to an older one.
+const draftKey = 'copy-with-hooman:' + JSON.stringify(request);
+const answers = Object.fromEntries(slots.map(slot => [slot.id, {
+  text: slot.status === 'written' ? slot.answer : '',
+  kept: slot.status === 'kept',
+}]));
+try {
+  const draft = JSON.parse(localStorage.getItem(draftKey));
+  Object.assign(answers, draft?.answers);
+  byId('message').value = draft?.message ?? '';
+} catch { /* storage is blocked */ }
+
+function saveDraft() {
+  try {
+    localStorage.setItem(draftKey, JSON.stringify({ answers, message: byId('message').value }));
+  } catch { /* storage is blocked */ }
+}
+
+function element(tag, properties, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
+}
+
+function grow(textarea) {
+  textarea.style.height = 'auto';
+  textarea.style.height = textarea.scrollHeight + 2 + 'px';
+}
+
+const PREVIEW_STYLE = `
+  :host{all:initial;display:block;font:16px/1.5 system-ui,sans-serif;color:#14161c}
+  [data-copy]{cursor:pointer}
+  [data-blank]{background:repeating-linear-gradient(135deg,#1746e033 0 5px,#1746e014 5px 10px)!important;color:#1746e0!important;border-radius:3px}
+  [data-active]{outline:3px solid #1746e0!important;outline-offset:3px;border-radius:3px}`;
+
+function buildPreview(screen) {
+  const stage = element('div', { className: 'stage' });
+  const root = stage.appendChild(element('div')).attachShadow({ mode: 'open' });
+
+  // The preview is a picture of the screen: nothing in it may run or take focus.
+  const parsed = new DOMParser().parseFromString(screen.preview, 'text/html');
+  parsed.querySelectorAll('script,iframe,object,embed').forEach(node => node.remove());
+  for (const node of parsed.querySelectorAll('*')) {
+    for (const { name } of [...node.attributes]) if (name.startsWith('on')) node.removeAttribute(name);
+    if (node.matches('a,button,input,select,textarea,[tabindex]')) node.tabIndex = -1;
+  }
+  root.append(element('style', { textContent: PREVIEW_STYLE }), ...parsed.head.childNodes, ...parsed.body.childNodes);
+
+  root.addEventListener('click', event => {
+    event.preventDefault();
+    const target = event.target.closest('[data-copy]');
+    if (target) byId('slot-' + target.dataset.copy).focus();
+  });
+  return { stage, root };
+}
+
+function paint(root, slot) {
+  const { text, kept } = answers[slot.id];
+  let shown = kept ? slot.current : text;
+  for (const [token, sample] of Object.entries(slot.placeholders ?? {})) shown = shown.replaceAll(token, sample);
+
+  for (const node of root.querySelectorAll(`[data-copy="${CSS.escape(slot.id)}"]`)) {
+    const attribute = node.dataset.copyAttr;
+    if (attribute) node.setAttribute(attribute, shown || slot.role);
+    else node.textContent = shown || slot.role;
+    node.toggleAttribute('data-blank', !shown.trim());
+  }
+}
+
+function warningsFor(slot, text) {
+  if (!text.trim()) return [];
+  const missing = Object.keys(slot.placeholders ?? {}).filter(token => !text.includes(token));
+  const warnings = missing.map(token => `${token} is missing`);
+  if (slot.max && text.length > slot.max) warnings.push(`${text.length - slot.max} over the space available`);
+  return warnings;
+}
+
+function buildSlot(slot, root) {
+  const answer = answers[slot.id];
+  const id = 'slot-' + slot.id;
+  const input = element('textarea', { id, rows: 1, value: answer.text });
+  const warning = element('span', { className: 'warn', id: id + '-warning' });
+  const count = element('span', { className: 'count' });
+  const keep = element('button', { className: 'keep', type: 'button', textContent: `Keep “${slot.current}”`, hidden: !slot.current });
+  const context = element('p', { id: id + '-context', textContent: slot.context });
+  input.setAttribute('aria-describedby', `${context.id} ${warning.id}`);
+
+  function refresh() {
+    warning.textContent = warningsFor(slot, answer.text).join('. ');
+    count.textContent = slot.max ? `${answer.text.length} / ${slot.max}` : '';
+    keep.setAttribute('aria-pressed', answer.kept);
+    if (root) paint(root, slot);
+    showProgress();
+  }
+
+  input.addEventListener('input', () => {
+    answer.text = input.value;
+    answer.kept = false;
+    grow(input);
+    refresh();
+    saveDraft();
+  });
+
+  keep.addEventListener('click', () => {
+    answer.kept = !answer.kept;
+    answer.text = input.value = '';
+    grow(input);
+    refresh();
+    saveDraft();
+  });
+
+  // Enter moves on, so a whole screen can be written without leaving the keys.
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    if (event.metaKey || event.ctrlKey) return byId('send').click();
+    const inputs = [...document.querySelectorAll('textarea:not([readonly])')];
+    inputs[inputs.indexOf(input) + 1].focus();
+  });
+
+  const highlight = on => root?.querySelectorAll(`[data-copy="${CSS.escape(slot.id)}"]`)
+    .forEach(node => node.toggleAttribute('data-active', on));
+  input.addEventListener('focus', () => highlight(true));
+  input.addEventListener('blur', () => highlight(false));
+
+  const tokens = Object.entries(slot.placeholders ?? {}).map(([token, sample]) => `${token} becomes “${sample}”`);
+  const row = element('div', { className: 'slot' },
+    element('label', { htmlFor: id, textContent: slot.role }),
+    context,
+    ...(tokens.length ? [element('p', { textContent: tokens.join(', ') })] : []),
+    ...(slot.note ? [element('p', { className: 'note', textContent: slot.note })] : []),
+    input,
+    element('div', { className: 'under' }, warning, count, keep));
+
+  refresh();
+  return row;
+}
+
+function showProgress() {
+  const done = slots.filter(slot => answers[slot.id].kept || answers[slot.id].text.trim()).length;
+  byId('progress').textContent = `${done} of ${slots.length} written`;
+}
+
+function composeReply() {
+  const written = slots.filter(slot => answers[slot.id].text.trim()).map(slot => [slot.id, answers[slot.id].text]);
+  const kept = slots.filter(slot => answers[slot.id].kept).map(slot => slot.id);
+  return JSON.stringify({ written: Object.fromEntries(written), kept, message: byId('message').value }, null, 2);
+}
+
+async function handOff(reply) {
+  byId('handoff').hidden = false;
+  byId('reply').value = reply;
+  byId('reply').focus();
+  byId('reply').select();
+  try {
+    await navigator.clipboard.writeText(reply);
+    byId('progress').textContent = 'Copied. Paste it into the chat.';
+  } catch {
+    byId('progress').textContent = 'Copy the text above and paste it into the chat.';
+  }
+}
+
+async function send() {
+  const reply = composeReply();
+  if (!served) return handOff(reply);
+
+  byId('send').disabled = true;
+  try {
+    const response = await fetch(location.href, { method: 'POST', body: reply });
+    if (!response.ok) throw new Error(await response.text());
+    byId('progress').textContent = 'Sent. You can close this tab.';
+  } catch {
+    byId('send').disabled = false;
+    await handOff(reply);
+  }
+}
+
+byId('title').textContent = request.title;
+byId('audience').textContent = request.audience ?? '';
+for (const screen of request.screens) {
+  const preview = screen.preview && buildPreview(screen);
+  const fields = element('div', { className: 'fields' }, ...screen.slots.map(slot => buildSlot(slot, preview?.root)));
+  byId('screens').append(element('section', { className: preview ? 'previewed' : '' },
+    element('h2', { textContent: screen.name }), ...(preview ? [preview.stage] : []), fields));
+}
+document.querySelectorAll('.slot textarea').forEach(grow);
+byId('message').addEventListener('input', event => {
+  grow(event.target);
+  saveDraft();
+});
+byId('send').addEventListener('click', send);
+}
+</script>
+</body>
+</html>

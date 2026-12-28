@@ -38,6 +38,7 @@ Skills for working on code and for keeping an agent honest while it does.
 - **[slopgraph](./skills/engineering/slopgraph/SKILL.md)**: Audit a repo or pull request for spaghetti code and AI slop. A zero-dependency script ranks structural leads, then Claude reads only the cited lines and tries to refute each one before reporting it. Rust is supported today.
 - **[code-like-art](./skills/engineering/code-like-art/SKILL.md)**: Review or refine code through four Japanese aesthetic principles: ma, kanso, shibui and mono no aware. Check mode scores and reports, refine mode rewrites while preserving behavior.
 - **[eib2m](./skills/engineering/eib2m/SKILL.md)**: "Explain It Back To Me." A forced seven-section read-back after (or before) an agent does work, grounded in the actual diff, with a simplest-path check that can return OVERBUILT.
+- **[copy-with-hooman](./skills/engineering/copy-with-hooman/SKILL.md)**: Get UI copy written by a human instead of the model. The agent collects every string an interface needs and asks for all of them at once, on a page where you type and watch a preview fill in, then puts your exact words in the code. Covers pull requests and judging too.
 
 ### Art & Design
 
@@ -69,6 +70,7 @@ Not skills: reference material that [apply-rubric](./skills/productivity/apply-r
 - **[writing](./rubrics/writing.md)**: Prose such as essays, emails, READMEs and reports.
 - **[design](./rubrics/design.md)**: Interfaces, pages, slides and graphics: task fit, hierarchy, usability, accessibility, visual craft, character.
 - **[prd](./rubrics/prd.md)**: Product requirements documents: problem clarity, requirement quality, coverage, honesty about unknowns, traceability.
+- **[ui-copy](./rubrics/ui-copy.md)**: The words in an interface: clarity in the moment, voice, economy, consistency, fit. Copy no human wrote or chose cannot pass C.
 
 ## Adding a skill
 
