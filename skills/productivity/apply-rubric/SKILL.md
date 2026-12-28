@@ -96,6 +96,7 @@ Keep the best version. If a round lowers the overall tier, revert it.
 - **Do not lower the target, reinterpret a descriptor or drop a criterion mid-climb.** If the target is out of reach, say so in the report.
 - **Do not report a tier you have not re-checked since your last edit.**
 - **Keep what the work is.** Do not change the author's voice, intent, scope or stated requirements to climb. On work that is not yours, change what the user asked you to change.
+- **Do not write page copy to climb.** Cut it or show it instead with the [show-dont-tell](../../art-design/show-dont-tell/SKILL.md) skill. If the writing itself holds the tier down, get a new version from a human with [copy-with-hooman](../../art-design/copy-with-hooman/SKILL.md), then re-grade.
 - **Last check:** set the rubric aside and ask whether the person who asked would prefer the final version to the first. If not, revert whatever the rubric talked you into.
 
 ## 4. Report
