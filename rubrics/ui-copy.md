@@ -11,7 +11,7 @@ Grades the words a person reads while using an interface, seen where they appear
 
 - **A string says something false about what happened or what will happen**: cap at D.
 - **Placeholder text is still showing**: cap at D.
-- **No human wrote or chose the words** (no `.copy/` record, and nobody can say who did): cap at C.
+- **No human wrote the words** (no `.copy/` record, and nobody can say who did): cap at C.
 
 ## Criteria
 

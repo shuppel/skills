@@ -11,22 +11,19 @@
           "role": "Keep button",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:163",
           "context": "Sits under a text box when the interface already has words there. Pressing it leaves those words alone.",
-          "current": "Keep “{current}”",
           "placeholders": { "{current}": "Invite people" }
         },
         {
           "id": "message-label",
           "role": "Label for the last box",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:59",
-          "context": "The one free-form box, after all the strings. For things like “this button shouldn’t exist”.",
-          "current": "Anything else to pass on?"
+          "context": "The one free-form box, after all the strings. For things like “this button shouldn’t exist”."
         },
         {
           "id": "progress",
           "role": "Progress line",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:220",
           "context": "Always visible at the bottom, and counts up as boxes are filled.",
-          "current": "{done} of {total} written",
           "placeholders": { "{done}": "3", "{total}": "8" },
           "max": 36
         },
@@ -35,7 +32,6 @@
           "role": "Send button",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:69",
           "context": "Sends everything at once. Empty boxes are allowed, and stay on the agent’s list.",
-          "current": "Send copy",
           "max": 18
         }
       ]
@@ -48,22 +44,19 @@
           "id": "sent",
           "role": "Sent",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:250",
-          "context": "The page was opened by an agent on this computer, and the agent now has the answers. Nothing left to do.",
-          "current": "Sent. You can close this tab."
+          "context": "The page was opened by an agent on this computer, and the agent now has the answers. Nothing left to do."
         },
         {
           "id": "copied",
           "role": "Copied",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:236",
-          "context": "The page was sent as a link or a file, so it can’t reach the agent. The answers are on the clipboard, and nothing happens until the person pastes them.",
-          "current": "Copied. Paste it into the chat."
+          "context": "The page was sent as a link or a file, so it can’t reach the agent. The answers are on the clipboard, and nothing happens until the person pastes them."
         },
         {
           "id": "copy-by-hand",
           "role": "Could not copy",
           "where": "skills/engineering/copy-with-hooman/assets/page.html:238",
-          "context": "Same moment, but the browser blocked the clipboard. The answers are in a selected box just above this line.",
-          "current": "Copy the text above and paste it into the chat."
+          "context": "Same moment, but the browser blocked the clipboard. The answers are in a selected box just above this line."
         }
       ]
     }

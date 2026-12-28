@@ -70,7 +70,7 @@ Not skills: reference material that [apply-rubric](./skills/productivity/apply-r
 - **[writing](./rubrics/writing.md)**: Prose such as essays, emails, READMEs and reports.
 - **[design](./rubrics/design.md)**: Interfaces, pages, slides and graphics: task fit, hierarchy, usability, accessibility, visual craft, character.
 - **[prd](./rubrics/prd.md)**: Product requirements documents: problem clarity, requirement quality, coverage, honesty about unknowns, traceability.
-- **[ui-copy](./rubrics/ui-copy.md)**: The words in an interface: clarity in the moment, voice, economy, consistency, fit. Copy no human wrote or chose cannot pass C.
+- **[ui-copy](./rubrics/ui-copy.md)**: The words in an interface: clarity in the moment, voice, economy, consistency, fit. Copy no human wrote cannot pass C.
 
 ## Adding a skill
 

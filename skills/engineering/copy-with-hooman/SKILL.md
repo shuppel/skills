@@ -17,8 +17,9 @@ Ask once. A person will happily write twelve strings in five minutes on one page
 - **Never edit what they wrote.** Not the case, the punctuation or the grammar. If something looks like a typo, use it as written and mention it in your report.
 - **Never fill a gap.** A string they left empty stays open, and you say so. Silence is not approval.
 - **Ask once per piece of work.** Finish the interface first, with every state it has, so that the strings are all known.
+- **Never show them a model's wording.** That includes strings an agent already put in the code or the diff. Describe what each one is for, and leave the words out.
 
-Skip this for text nobody using the product reads: logs, code comments, test fixtures, developer-only errors. If the user tells you to write the copy yourself, do it, and say in the pull request that a model wrote it.
+Skip this for text nobody using the product reads: logs, code comments, test fixtures, developer-only errors.
 
 ## 1. Build with placeholders
 
@@ -58,7 +59,7 @@ One JSON file per piece of work, at `.copy/<feature>.copy.json` in the project. 
 | `id`, `role` | A short unique id, and what the string is in the person's terms: "Error under the email box", not `errMsg2`. |
 | `where` | The file and line the string lives in. Use the locale file if there is one. |
 | `context` | When someone sees it, what just happened, and what happens next. One to three plain sentences. This is the whole of your contribution, so spend your effort here. |
-| `current` | Optional. The words there today, if a person might want to keep them. Never put a placeholder or your own draft here. |
+| `current` | Optional. The words there today, only when a human wrote them, so that they can be kept. If you cannot tell who wrote them, leave this out. |
 | `placeholders` | Optional. Each value the code fills in, with a realistic sample. |
 | `max` | Optional. The characters that fit, when the layout has a real limit. |
 | `note` | Optional. Why a string has come back, when it was judged or rejected before. |
@@ -109,13 +110,13 @@ If their words do not fit the layout, change the layout, or ask again with a `no
 
 **Opening one.** Ask before you open it, so that reviewers see real words. Commit the `.copy/` file with the code, because it is the record of who wrote what. Put the table from `verify` in the description under a `## Copy` heading. If strings are still open, keep the pull request a draft and name them at the top.
 
-**Reviewing one.** Look through the diff for strings a user will read. Any that no `.copy/` file covers have no known author. Say so in one comment that lists them, not one comment per string, and do not suggest replacements. If you were asked to fix the pull request, build one request for all of them, with the text from the diff as `current`, and send the page.
+**Reviewing one.** Look through the diff for strings a user will read. Any that no `.copy/` file covers have no known author. Say so in one comment that lists them, not one comment per string, and do not suggest replacements. If you were asked to fix the pull request, build one request for all of them and send the page. Leave out `current`, since nobody knows who wrote the text in the diff.
 
 ## When judging
 
 A judge may say what is wrong with a string. It may not write the next one.
 
-Grade with the `ui-copy` rubric through the [apply-rubric](../../productivity/apply-rubric/SKILL.md) skill, if they are installed. For each string that falls short, start a new request with their words as `current` and the finding as its `note`, such as "This says the invite failed, but not that the address was the problem." Then send one page with only those strings. The person can rewrite a string or keep it, and if they keep it, that settles it.
+Grade with the `ui-copy` rubric through the [apply-rubric](../../productivity/apply-rubric/SKILL.md) skill, if they are installed. For each string that falls short, start a new request with the finding as its `note`, and their words as `current` if a human wrote them, such as "This says the invite failed, but not that the address was the problem." Then send one page with only those strings. If they keep their own words, that settles it.
 
 The same holds inside any loop that revises until a score is reached: when the thing holding the score down is the copy, stop and ask. Do not reword and re-grade.
 
