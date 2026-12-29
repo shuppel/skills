@@ -1,0 +1,94 @@
+{
+  "title": "FedRAMP boundary",
+  "question": "What is assessed, and what crosses the line?",
+  "note": "The red line is the Minimum Assessment Scope. Arrows point from whoever opens the connection.",
+  "sample": true,
+  "profile": "boundary",
+  "onEdge": ["Protocol", "Port"],
+  "kinds": {
+    "agency": {"label": "Agency", "color": "blue"},
+    "staff": {"label": "Provider staff", "color": "purple"},
+    "service": {"label": "In scope", "color": "teal"},
+    "external": {"label": "Third party", "color": "orange"}
+  },
+  "flows": {
+    "data": {"label": "Federal customer data", "color": "ink", "line": "solid"},
+    "admin": {"label": "Privileged access", "color": "purple", "line": "solid"},
+    "signin": {"label": "Sign-in", "color": "blue", "line": "dotted"},
+    "ops": {"label": "Operations, no customer data", "color": "gray", "line": "dashed"}
+  },
+  "groups": [
+    {"id": "iaas", "label": "Government cloud region", "icon": "cloud", "kind": "outer",
+     "meta": {"Certification": "FedRAMP Certified, Class D", "Usage": "Compute, network and storage for everything inside", "Inherited": "Physical and environmental controls"}},
+    {"id": "boundary", "label": "Minimum Assessment Scope", "icon": "shield-check", "kind": "boundary", "in": "iaas",
+     "note": "Every resource that handles federal customer data, or could affect its confidentiality, integrity or availability."},
+    {"id": "edge", "label": "Public subnet", "kind": "zone", "in": "boundary"},
+    {"id": "app", "label": "Private subnet", "kind": "zone", "in": "boundary"}
+  ],
+  "nodes": [
+    {"id": "users", "label": "Agency users", "sub": "Agency laptop", "icon": "users", "kind": "agency", "at": [0, 0], "tags": ["PIV"],
+     "meta": {"Sign-in": "Agency identity provider, SAML 2.0", "MFA": "PIV card, phishing-resistant"}},
+    {"id": "agency-idp", "label": "Agency sign-in", "sub": "The agency runs it", "icon": "identity", "kind": "agency", "at": [0, 1],
+     "meta": {"Role": "Identity provider for agency users"}, "note": "Its signed SAML answer reaches the app through the browser, on the Use the app line."},
+    {"id": "admins", "label": "Provider admins", "sub": "Managed laptop", "icon": "admin", "kind": "staff", "at": [0, 2], "tags": ["FIDO2"],
+     "meta": {"Sign-in": "Provider identity provider, OIDC", "MFA": "FIDO2 security key"}},
+
+    {"id": "staff-idp", "label": "Provider sign-in", "sub": "Company identity provider", "icon": "identity", "kind": "external", "at": [0, 3],
+     "meta": {"Certification": "? Is our identity provider FedRAMP certified?", "Usage": "Signs admins in before the gateway lets them through", "Justification": "One place to add and remove staff", "Mitigation": "The gateway asks for a FIDO2 key itself"}},
+
+    {"id": "lb", "label": "Web firewall and load balancer", "icon": "firewall", "kind": "service", "in": "edge", "at": [1, 0], "tags": ["Only way in for users"],
+     "meta": {"Security category": "Moderate"}},
+    {"id": "bastion", "label": "Admin gateway", "sub": "Records every session", "icon": "gateway", "kind": "service", "in": "edge", "at": [1, 2], "tags": ["Only way in for admins"],
+     "meta": {"Security category": "Moderate"}},
+
+    {"id": "web", "label": "Web app and API", "sub": "Containers, two zones", "icon": "container", "kind": "service", "in": "app", "at": [2, 0],
+     "meta": {"Security category": "Moderate"}},
+    {"id": "db", "label": "Database", "sub": "Customer records", "icon": "database", "kind": "service", "in": "app", "at": [3, 0], "tags": ["Encrypted at rest"],
+     "meta": {"Security category": "Moderate", "At rest": "AES-256", "Crypto module": "? Which validated module encrypts the database, and what is its certificate number?"}},
+    {"id": "backup", "label": "Backups", "sub": "Second region", "icon": "backup", "kind": "service", "in": "app", "at": [3, 1], "tags": ["Encrypted at rest"],
+     "meta": {"Security category": "Moderate", "At rest": "AES-256", "Retention": "? How long does the agency need backups kept?"}},
+    {"id": "siem", "label": "Security logs", "sub": "Collects and alerts", "icon": "logs", "kind": "service", "in": "app", "at": [2, 2],
+     "meta": {"Security category": "Moderate"}},
+    {"id": "scanner", "label": "Vulnerability scanner", "sub": "Scans every host", "icon": "scan", "kind": "service", "in": "app", "at": [3, 2],
+     "meta": {"Security category": "Moderate"}},
+
+    {"id": "email", "label": "Email delivery", "sub": "Sends notifications", "icon": "mail", "kind": "external", "at": [4, 0], "tags": ["Certified, Class C"],
+     "meta": {"Certification": "FedRAMP Certified, Class C", "Usage": "Tells users that something is waiting", "Justification": "Agency users work from their inbox"}},
+    {"id": "feeds", "label": "Update sources", "sub": "Patches and signatures", "icon": "update", "kind": "external", "at": [4, 2], "tags": ["Not certified"],
+     "meta": {"Certification": "Not certified", "Usage": "Downloads patches and scanner signatures", "Justification": "Vendors publish them nowhere else", "Mitigation": "Outbound only, allowlisted hosts, signatures checked before install"}},
+    {"id": "tickets", "label": "Ticketing", "sub": "Provider's corporate tool", "icon": "ticket", "kind": "external", "at": [4, 3], "tags": ["Not certified"],
+     "meta": {"Certification": "Not certified", "Usage": "Tracks alerts to closure", "Justification": "Same queue as the rest of the company", "Mitigation": "Alert ID and severity only; details stay in the security logs"}}
+  ],
+  "edges": [
+    {"from": "users", "to": "agency-idp", "flow": "signin", "label": "Prove identity",
+     "meta": {"Data": "PIV certificate", "Protocol": "HTTPS", "Port": "443", "Encryption": "Set by the agency"}},
+    {"from": "admins", "to": "staff-idp", "flow": "signin", "label": "Prove identity",
+     "meta": {"Data": "Staff credentials", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later"}},
+    {"from": "users", "to": "lb", "flow": "data", "label": "Use the app",
+     "meta": {"Data": "Federal customer data", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later, FIPS-validated module", "Auth": "SAML session, PIV"}},
+    {"from": "lb", "to": "web", "flow": "data", "label": "Clean traffic",
+     "meta": {"Data": "Federal customer data", "Protocol": "HTTPS", "Port": "8443", "Encryption": "TLS 1.2 or later, FIPS-validated module"}},
+    {"from": "web", "to": "db", "flow": "data", "label": "Read, write",
+     "meta": {"Data": "Federal customer data", "Protocol": "PostgreSQL", "Port": "5432", "Encryption": "TLS 1.2 or later, FIPS-validated module"}},
+    {"from": "db", "to": "backup", "flow": "data", "label": "Nightly copy",
+     "meta": {"Data": "Federal customer data", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later, FIPS-validated module"}},
+    {"from": "web", "to": "email", "flow": "ops", "label": "Notify",
+     "meta": {"Data": "Recipient address and a link", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later", "Auth": "API key from the secrets store"}},
+    {"from": "admins", "to": "bastion", "flow": "admin", "label": "Admin session",
+     "meta": {"Data": "Commands and screens", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later, FIPS-validated module", "Auth": "OIDC, FIDO2 key"}},
+    {"from": "bastion", "to": "web", "flow": "admin", "label": "Maintain",
+     "meta": {"Data": "Commands and screens", "Protocol": "SSH", "Port": "22", "Encryption": "SSH, FIPS-validated module"}},
+    {"from": "web", "to": "siem", "flow": "ops", "label": "Audit events",
+     "meta": {"Data": "Who did what, when", "Protocol": "Syslog", "Port": "6514", "Encryption": "TLS 1.2 or later, FIPS-validated module"}},
+    {"from": "scanner", "to": "siem", "flow": "ops", "label": "Findings",
+     "meta": {"Data": "Vulnerability results", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later, FIPS-validated module"}},
+    {"from": "scanner", "to": "feeds", "flow": "ops", "label": "Get signatures",
+     "meta": {"Data": "Public files", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later", "Auth": "None; file signatures are checked"}},
+    {"from": "siem", "to": "tickets", "flow": "ops", "label": "Open a ticket",
+     "meta": {"Data": "Alert ID and severity", "Protocol": "HTTPS", "Port": "443", "Encryption": "TLS 1.2 or later", "Auth": "? Which service account opens tickets, and who rotates its key?"}}
+  ],
+  "sources": [
+    {"label": "FedRAMP 2026 rules: Rev5 boundary", "url": "https://www.fedramp.gov/2026/providers/rev5/boundary/"},
+    {"label": "FedRAMP 2026 definitions", "url": "https://www.fedramp.gov/2026/definitions/"}
+  ]
+}
