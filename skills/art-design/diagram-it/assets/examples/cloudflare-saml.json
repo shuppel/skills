@@ -1,0 +1,77 @@
+{
+  "title": "Cloudflare sign-in",
+  "question": "How does a signed-out person reach the app?",
+  "note": "SAML 2.0, started by the app. The IdP and the SP never talk directly: the browser carries every message between them.",
+  "sample": true,
+  "profile": "auth",
+  "onEdge": ["Protocol"],
+  "kinds": {
+    "person": {"label": "Person", "color": "blue"},
+    "sp": {"label": "Service provider", "color": "orange"},
+    "idp": {"label": "Identity provider", "color": "purple"},
+    "store": {"label": "Storage", "color": "teal"}
+  },
+  "flows": {
+    "request": {"label": "Request", "color": "ink", "line": "solid"},
+    "token": {"label": "Carries proof of identity", "color": "red", "line": "solid"},
+    "audit": {"label": "Audit log", "color": "gray", "line": "dashed"}
+  },
+  "groups": [
+    {"id": "sp", "role": "sp", "label": "Service provider: your app", "icon": "worker", "kind": "zone",
+     "note": "Holds the Access public key. It never sees a password."},
+    {"id": "idp", "role": "idp", "label": "Identity provider: Cloudflare One", "icon": "identity", "kind": "zone",
+     "note": "Signs people in, applies policy and signs the answer."}
+  ],
+  "nodes": [
+    {"id": "sessions", "label": "Durable Object", "sub": "Pending requests and sessions", "icon": "session", "kind": "store", "in": "sp", "at": [0, 0],
+     "meta": {"Holds": "Request IDs waiting for an answer, used assertion IDs, live sessions", "Why this store": "One place handles each ID in order, so an answer can be used only once"}},
+    {"id": "d1", "label": "D1", "sub": "Users and roles", "icon": "database", "kind": "store", "in": "sp", "at": [0, 2],
+     "meta": {"Holds": "User record and app role, keyed by email"}},
+    {"id": "worker", "label": "Worker", "sub": "The app, with its login and ACS routes", "icon": "worker", "kind": "sp", "in": "sp", "at": [1, 0], "span": [1, 3],
+     "meta": {"Routes": ["/login", "/saml/acs", "/app"], "Trusts": "The Access public key and entity ID", "Library": "? Which SAML library checks XML signatures inside the Workers runtime?"}},
+    {"id": "browser", "label": "Browser", "sub": "Carries every message", "icon": "browser", "kind": "person", "at": [2, 0], "span": [1, 3],
+     "meta": {"Holds": "An Access cookie on the team domain, and the app's own session cookie"}},
+    {"id": "access", "label": "Cloudflare Access", "sub": "SaaS app, SAML", "icon": "shield-check", "kind": "idp", "in": "idp", "at": [3, 0], "span": [1, 3],
+     "meta": {"SSO endpoint": "`https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/saml/<app-id>`", "Metadata": "SSO endpoint + `/saml-metadata`", "Signs": "The response and the assertion, SHA-256"}},
+    {"id": "login", "label": "Cloudflare login", "sub": "Account members only", "icon": "login", "kind": "idp", "in": "idp", "at": [4, 0],
+     "meta": {"Login method": "Cloudflare identity provider", "Setting": "Restrict to account members"}},
+    {"id": "policy", "label": "Access policy", "sub": "Denies by default", "icon": "policy", "kind": "idp", "in": "idp", "at": [4, 1], "tags": ["Independent MFA"],
+     "meta": {"Rule": "Allow only people who match", "MFA": "? Which second factors do we allow?"}},
+    {"id": "r2", "label": "R2", "sub": "Access logs, by Logpush", "icon": "bucket", "kind": "store", "in": "idp", "at": [4, 2],
+     "meta": {"Holds": "Who signed in, when, and to what", "Plan": "? Does our Zero Trust plan include this Logpush dataset?"}}
+  ],
+  "edges": [
+    {"step": 1, "from": "browser", "to": "worker", "flow": "request", "label": "Open /app",
+     "meta": {"Protocol": "HTTPS GET", "Carries": "No session cookie"}},
+    {"step": 2, "from": "worker", "to": "sessions", "flow": "request", "label": "Save request ID",
+     "meta": {"Protocol": "Binding", "Carries": "Request ID and the page to return to", "Lifetime": "5 minutes"}},
+    {"step": 3, "from": "worker", "to": "browser", "flow": "request", "label": "Go to the IdP",
+     "meta": {"Protocol": "302 redirect", "Carries": ["SAMLRequest", "RelayState"]}},
+    {"step": 4, "from": "browser", "to": "access", "flow": "request", "label": "Ask for sign-in",
+     "meta": {"Protocol": "HTTPS GET", "Carries": ["SAMLRequest", "RelayState"]}},
+    {"step": 5, "from": "access", "to": "login", "flow": "request", "label": "Sign in", "both": true,
+     "meta": {"Protocol": "Inside Access", "Carries": "The person's Cloudflare account sign-in"},
+     "note": "Skipped while the Access global session is still valid."},
+    {"step": 6, "from": "access", "to": "policy", "flow": "request", "label": "Allowed?", "both": true,
+     "meta": {"Protocol": "Inside Access", "Carries": "Email, groups, MFA result"}},
+    {"step": 7, "from": "access", "to": "browser", "flow": "token", "label": "Signed answer",
+     "meta": {"Protocol": "HTML form", "Carries": "SAMLResponse: email as NameID, plus id, name and groups", "Receiver checks": "None. The browser only passes it on"}},
+    {"step": 8, "from": "browser", "to": "worker", "flow": "token", "label": "Deliver answer",
+     "meta": {"Protocol": "HTTPS POST", "Carries": "SAMLResponse and RelayState, sent to `/saml/acs`", "Receiver checks": ["Signature", "Issuer", "Audience", "Recipient", "Time window", "InResponseTo is a request we made", "Not used before"]}},
+    {"step": 9, "from": "worker", "to": "sessions", "flow": "request", "label": "Use ID once",
+     "meta": {"Protocol": "Binding", "Carries": "Request ID and assertion ID; stores the new session"},
+     "note": "A second try with the same answer is refused."},
+    {"step": 10, "from": "worker", "to": "d1", "flow": "request", "label": "Look up role",
+     "meta": {"Protocol": "Binding", "Carries": "Email from the assertion"}},
+    {"step": 11, "from": "worker", "to": "browser", "flow": "token", "label": "Start session",
+     "meta": {"Protocol": "303 redirect", "Carries": "Random session ID in a Secure, HttpOnly, SameSite=Lax cookie", "Receiver checks": "None. The Worker looks the ID up on every later request"}},
+    {"from": "access", "to": "r2", "flow": "audit", "label": "Log it",
+     "meta": {"Protocol": "Logpush", "Carries": "Every sign-in attempt and its result"}}
+  ],
+  "sources": [
+    {"label": "Access: generic SAML application", "url": "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/saas-apps/generic-saml-saas/"},
+    {"label": "Access: Cloudflare as identity provider", "url": "https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/"},
+    {"label": "Access: MFA requirements", "url": "https://developers.cloudflare.com/cloudflare-one/access-controls/policies/mfa-requirements/"},
+    {"label": "Zero Trust Logpush", "url": "https://developers.cloudflare.com/cloudflare-one/insights/logs/logpush/"}
+  ]
+}

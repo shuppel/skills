@@ -1,0 +1,67 @@
+{
+  "title": "Rust to Wasm, next to JS",
+  "question": "When does each language turn into machine code?",
+  "note": "Rust does most of its compiling before it ships, so the browser starts from compact, typed code. JavaScript ships as text, and the browser compiles it in stages while it runs, using what it has seen so far. The browser half shows V8, the engine in Chrome and Node.js. Other engines use other names and stages.",
+  "onEdge": ["Hands over"],
+  "kinds": {
+    "text": {"label": "Source text", "color": "gold"},
+    "between": {"label": "In-between code", "color": "blue"},
+    "machine": {"label": "Machine code", "color": "green"}
+  },
+  "flows": {
+    "rust": {"label": "Rust", "color": "orange", "line": "solid"},
+    "js": {"label": "JavaScript", "color": "purple", "line": "solid"},
+    "back": {"label": "Falls back", "color": "red", "line": "dashed"}
+  },
+  "groups": [
+    {"id": "build", "label": "Before you ship", "icon": "laptop", "kind": "zone", "note": "Runs once, on your machine or in CI. Slow work here costs the visitor nothing."},
+    {"id": "browser", "label": "In the browser", "icon": "browser", "kind": "zone", "note": "Runs on every visitor's device, while they wait."}
+  ],
+  "nodes": [
+    {"id": "rs", "label": "Rust source", "sub": ".rs files", "icon": "file", "kind": "text", "in": "build", "at": [0, 0]},
+    {"id": "rustc", "label": "rustc", "sub": "Checks types and borrows", "icon": "shield-check", "kind": "between", "in": "build", "at": [0, 1],
+     "meta": {"Works through": ["AST", "HIR", "THIR", "MIR"], "Catches": "Type errors and borrow errors, before anything runs", "Command": "`cargo build --release --target wasm32-unknown-unknown`"}},
+    {"id": "llvm", "label": "LLVM and linker", "sub": "Optimizes, writes Wasm", "icon": "package", "kind": "between", "in": "build", "at": [0, 2], "tags": ["Heavy work, done once"],
+     "meta": {"Makes": "One `.wasm` file: compact, typed bytecode for a stack machine", "Often added": "wasm-bindgen writes the JavaScript glue; wasm-opt makes the file smaller"},
+     "note": "Generic Rust functions become one copy for each type used, on the way from MIR to LLVM IR."},
+
+    {"id": "js", "label": "JavaScript source", "sub": ".js or .ts files", "icon": "file", "kind": "text", "in": "build", "at": [1, 0]},
+    {"id": "bundler", "label": "Bundler", "sub": "Joins and shrinks files", "icon": "package", "kind": "text", "in": "build", "at": [1, 1], "tags": ["Optional", "Still text"],
+     "meta": {"Does": "Removes TypeScript types, joins files, drops unused code, shortens names", "Does not": "Compile to machine code or bytecode"}},
+
+    {"id": "liftoff", "label": "Liftoff", "sub": "Quick first compile", "icon": "worker", "kind": "machine", "in": "browser", "at": [0, 3],
+     "meta": {"Compiles": "One function at a time, the first time it is called", "Trade": "Ready fast, runs slower than optimized code"}},
+    {"id": "parser", "label": "Parser", "sub": "Reads the text", "icon": "code", "kind": "between", "in": "browser", "at": [1, 3],
+     "meta": {"Makes": "A syntax tree (AST)", "Trade": "Functions not needed yet are only skimmed, then parsed in full when called"}},
+    {"id": "ignition", "label": "Ignition", "sub": "Interprets bytecode", "icon": "terminal", "kind": "between", "in": "browser", "at": [1, 4], "tags": ["Running starts here"],
+     "meta": {"Makes": "Bytecode, and runs it directly", "Also": "Records which types show up, for the compilers that follow"}},
+    {"id": "sparkplug", "label": "Sparkplug", "sub": "Plain machine code", "icon": "worker", "kind": "machine", "in": "browser", "at": [2, 4],
+     "meta": {"Compiles": "Bytecode straight to machine code, almost instantly", "Trade": "No real optimization"}},
+    {"id": "maglev", "label": "Maglev", "sub": "Quick optimizer", "icon": "worker", "kind": "machine", "in": "browser", "at": [2, 5],
+     "meta": {"Compiles": "With guesses based on the types seen", "Trade": "Better code than Sparkplug, built faster than TurboFan's"}},
+    {"id": "turbofan", "label": "TurboFan", "sub": "Full optimizer, used by both", "icon": "sparkles", "kind": "machine", "in": "browser", "at": [0, 6], "span": [3, 1], "tags": ["Fastest code"],
+     "meta": {"For Wasm": "Recompiles hot functions from the `.wasm` code; types are already known", "For JavaScript": "Compiles hot functions using the types seen while running"}}
+  ],
+  "edges": [
+    {"from": "rs", "to": "rustc", "flow": "rust", "label": "Compile", "meta": {"Hands over": "text", "When": "At build"}},
+    {"from": "rustc", "to": "llvm", "flow": "rust", "label": "Lower", "meta": {"Hands over": "LLVM IR", "When": "At build"}},
+    {"from": "llvm", "to": "liftoff", "flow": "rust", "label": "Download", "meta": {"Hands over": "`.wasm` binary", "When": "On page load"},
+     "note": "JavaScript still loads the module. Wasm reaches the page only through functions that JavaScript passes in."},
+    {"from": "liftoff", "to": "turbofan", "flow": "rust", "label": "Function gets hot", "meta": {"Hands over": "same `.wasm` code", "When": "While running, in the background"}},
+
+    {"from": "js", "to": "bundler", "flow": "js", "label": "Bundle", "meta": {"Hands over": "text", "When": "At build"}},
+    {"from": "bundler", "to": "parser", "flow": "js", "label": "Download", "meta": {"Hands over": "`.js` text", "When": "On page load"}},
+    {"from": "parser", "to": "ignition", "flow": "js", "label": "Lower", "meta": {"Hands over": "AST", "When": "Before a function first runs"}},
+    {"from": "ignition", "to": "sparkplug", "flow": "js", "label": "Warm", "meta": {"Hands over": "bytecode", "When": "While running"}},
+    {"from": "sparkplug", "to": "maglev", "flow": "js", "label": "Hot", "meta": {"Hands over": "bytecode, types", "When": "While running, in the background"}},
+    {"from": "maglev", "to": "turbofan", "flow": "js", "label": "Hottest", "meta": {"Hands over": "bytecode, types", "When": "While running, in the background"}},
+    {"from": "turbofan", "to": "ignition", "flow": "back", "label": "Wrong guess", "meta": {"Hands over": "back to bytecode", "When": "A value of an unexpected type arrives"},
+     "note": "Called deoptimization. Maglev code can fall back the same way."}
+  ],
+  "sources": [
+    {"label": "Rust compiler: overview", "url": "https://rustc-dev-guide.rust-lang.org/overview.html"},
+    {"label": "V8: overview of the pipeline", "url": "https://chromium.googlesource.com/v8/v8.git/+/roll/docs/overview.md"},
+    {"label": "V8: WebAssembly compilation pipeline", "url": "https://v8.dev/docs/wasm-compilation-pipeline"},
+    {"label": "V8: Maglev", "url": "https://v8.dev/blog/maglev"}
+  ]
+}

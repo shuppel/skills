@@ -1,0 +1,19 @@
+.c-blue{--c:#4a7fd0}.c-orange{--c:#cc7434}.c-green{--c:#3f9f6c}.c-purple{--c:#8267d8}.c-pink{--c:#c25f97}
+.c-teal{--c:#2f9490}.c-gold{--c:#c08b24}.c-gray{--c:#7d8291}.c-red{--c:#d9553f}.c-ink{--c:#4b5060}
+text{font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;fill:#24262e;font-size:12px}
+.icon{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+.paper{fill:#fbfaf7}.heading{font-size:22px;font-weight:600}
+.group{color:#6f7381}.group>rect{fill:none;stroke:#cfc9bd;stroke-width:1.2}.group>text{font-size:15px;font-weight:600}
+.group.zone>rect{stroke-dasharray:4 4}
+.group.boundary{color:#d9553f}.group.boundary>rect{stroke:#d9553f;stroke-width:2.5}.group.boundary>text{fill:#c2432e}
+.line{fill:none;stroke:var(--c);stroke-width:1.6}.hit{display:none}
+.dashed .line{stroke-dasharray:6 5}.dotted .line{stroke-dasharray:1.5 4.5;stroke-linecap:round}
+.tip path{fill:var(--c)}
+.tag>rect{fill:#fff;stroke:#d9d4ca}.tag circle{fill:none;stroke:var(--c);stroke-width:1.4}
+.tag .step{font-size:11px;font-weight:600}.tag .what{font-size:13px;font-weight:500}
+.tag .how{font:12px "IBM Plex Mono",ui-monospace,monospace;fill:#6f7381}.tag.open>rect{stroke:#c08b24}
+.node{color:var(--c)}.node .card{fill:#fff;stroke:#d9d4ca}.node .stripe{fill:var(--c)}
+.node .name{font-size:14.5px;font-weight:500}.node .sub{font-size:12.5px;fill:#6f7381}
+.node .chip{fill:none;stroke:#d9d4ca}.node .chiptext{font-size:11px;fill:#6f7381}
+.mark{font-size:14px;font-weight:700;fill:#a8741a}
+.key .swatch{fill:var(--c)}.key .ring{fill:none;stroke:#d9553f;stroke-width:2.5}

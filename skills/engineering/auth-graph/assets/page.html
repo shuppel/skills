@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auth graph</title>
+<style>
+/* Shares its look with prd-graph, so the graphs read as one set. */
+:root{--bg:#fafaf7;--ink:#1d1d1f;--muted:#6b6b70;--card:#fff;--line:#b9b9c2;--dep:#3b4a66;--link:#1f5fd1;--link-bg:#eaf1ff;--part-bg:#efeff2;
+--open:#c8402a;--open-bg:#fdebe6;--look:#a85f00;--look-bg:#fff2dc;--unread:#6b6b70;--unread-bg:#efeff2;--locked:#0b7a6b;--locked-bg:#e3f5f1}
+@media (prefers-color-scheme:dark){:root{--bg:#141416;--ink:#f0f0f2;--muted:#9a9aa2;--card:#1d1d21;--line:#4a4a54;--dep:#9db4e0;--link:#7aa7ff;--link-bg:#1b2742;--part-bg:#26262b;
+--open:#ff8a73;--open-bg:#3b1d17;--look:#f0a840;--look-bg:#3a2a10;--unread:#9a9aa2;--unread-bg:#26262b;--locked:#4cc9b6;--locked-bg:#12302b}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header,main{padding:0 16px;max-width:1800px;margin:0 auto}
+header{padding-top:20px}
+h1{font-size:1.5rem;margin:0 0 4px}
+.crumbs{font-size:.9rem;margin:0 0 2px;color:var(--muted)}
+.lnk{all:unset;cursor:pointer;color:var(--link);overflow-wrap:anywhere}
+.lnk:hover,.lnk:focus-visible{text-decoration:underline}
+.stats{color:var(--muted);margin:0 0 12px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-bottom:12px;font-size:.85rem}
+.bar label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.bar input[type=search]{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:200px}
+.bar button{font:inherit;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
+.bar button:focus-visible,summary:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.tabs{display:flex}
+.tabs button{border-radius:0;margin-left:-1px}
+.tabs button:first-child{border-radius:6px 0 0 6px;margin:0}.tabs button:last-child{border-radius:0 6px 6px 0}
+.tabs button[aria-selected=true]{background:var(--link-bg);border-color:var(--link);position:relative}
+.zoom{display:flex;gap:6px}
+.key{display:inline-flex;gap:6px;align-items:center;color:var(--muted)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;flex:none}
+.sw.open{background:var(--open)}.sw.look{background:var(--look)}.sw.unread{background:var(--unread)}.sw.locked{background:var(--locked)}
+.dash{width:22px;border-top:2px dashed var(--open)}.dash.maybe{border-top:2px dotted var(--dep)}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding-bottom:40px;align-items:start}
+.scroll{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--card);max-height:calc(100vh - 24px)}
+svg{display:block;height:auto;max-width:none}
+.edge{fill:none;stroke:var(--dep);stroke-width:1.4}
+.edge.maybe,.edge.off{stroke-dasharray:2 5}
+.edge.inherits{stroke:var(--line)}
+.edge.open{stroke:var(--open);stroke-width:2;stroke-dasharray:6 4}
+.arrowhead{fill:var(--dep)}.arrowhead.open{fill:var(--open)}
+.node{cursor:pointer;outline:none}
+.node rect.card{fill:var(--card);stroke:var(--line);stroke-width:1.5}
+.node.open rect.card{fill:var(--open-bg);stroke:var(--open)}
+.node.level rect.card,.node.off rect.card{stroke-dasharray:5 3}
+.node rect.stripe{fill:var(--line)}
+.node.open rect.stripe{fill:var(--open)}.node.look rect.stripe{fill:var(--look)}.node.unread rect.stripe{fill:var(--unread)}.node.locked rect.stripe{fill:var(--locked)}
+.node .label{font-size:12px;font-weight:700;fill:var(--muted);letter-spacing:.02em}
+.node .badge{font-size:11px;font-weight:700;fill:var(--muted)}
+.node.open .badge{fill:var(--open)}.node.look .badge{fill:var(--look)}
+.node .body{font-size:13px;font-weight:600;fill:var(--ink)}
+.node.off .body{text-decoration:line-through}
+.node .meta{font-size:11px;fill:var(--muted)}
+.node .meta.area{letter-spacing:.06em;font-weight:700}
+.wave{font-size:12px;font-weight:700;fill:var(--muted);letter-spacing:.06em}
+.node:focus-visible rect.card,.node.sel rect.card{stroke-width:3;stroke:var(--ink)}
+svg.dim .node:not(.hl),svg.dim .edge:not(.hl){opacity:.16}
+.nomatch{opacity:.2}
+aside{position:sticky;top:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:14px 16px;font-size:.9rem;max-height:calc(100vh - 24px);overflow:auto}
+aside h2{font-size:1rem;margin:0 0 6px;overflow-wrap:anywhere}
+.kind{font-size:.7rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+aside p,.flag p{margin:6px 0}
+.muted,.note{color:var(--muted);font-size:.8rem}
+.note{overflow-wrap:anywhere}
+h3{font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:14px 0 4px}
+aside ul{list-style:none;margin:0;padding:0}
+aside li{margin:4px 0}
+.back{display:block;margin-bottom:8px;font-size:.85rem}
+.go{font:inherit;margin:8px 0 2px;padding:5px 12px;border:1px solid var(--link);border-radius:6px;background:var(--link-bg);color:var(--ink);cursor:pointer}
+pre{margin:4px 0 8px;padding:8px 10px;background:var(--part-bg);border-radius:6px;font:.76rem/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+summary{cursor:pointer}
+details.dev{font-size:.8rem;color:var(--muted);margin-top:6px}
+.flag{border-left:4px solid var(--line);padding:2px 0 2px 14px;margin:14px 0}
+.flag.open{border-color:var(--open)}.flag.look{border-color:var(--look)}.flag.unread{border-color:var(--unread)}
+.flag strong{display:block;overflow-wrap:anywhere}
+.flag p{max-width:68ch}
+.list{padding:6px 22px 18px}
+.list h2{font-size:1.05rem;margin:20px 0 4px;display:flex;gap:8px;align-items:center}
+.tick{display:flex;gap:8px;align-items:baseline}
+.tick .sw{width:10px;height:10px}
+.tick.nothing{color:var(--muted)}
+table{border-collapse:collapse;font-size:.86rem}
+th,td{padding:7px 12px;border-bottom:1px solid var(--part-bg);text-align:left;vertical-align:top}
+thead th{position:sticky;top:0;background:var(--card);z-index:2}
+tbody th{position:sticky;left:0;background:var(--card);font-weight:500;min-width:170px;max-width:320px}
+th .note{display:block;font-weight:400;max-width:130px}
+.verbs{display:flex;gap:4px}
+.verb{width:22px;height:22px;border-radius:5px;display:grid;place-items:center;font-size:.72rem;font-weight:700;border:1.5px solid var(--dep);color:var(--dep)}
+.verb.all{background:var(--dep);color:var(--card)}
+.verb.none{visibility:hidden}
+@media (max-width:900px){.wrap{grid-template-columns:minmax(0,1fr)}aside{position:static;max-height:none}.scroll{max-height:none}}
+</style>
+</head>
+<body>
+<header>
+<p class="crumbs" id="crumbs"></p>
+<h1 id="name"></h1>
+<p class="stats" id="stats"></p>
+<div class="bar">
+<div class="tabs" role="tablist">
+<button type="button" role="tab" data-tab="graph">Graph</button>
+<button type="button" role="tab" data-tab="access">Who can do what</button>
+<button type="button" role="tab" data-tab="fixes">What to fix</button>
+</div>
+<input type="search" id="q" placeholder="Search" aria-label="Search">
+<span class="bar" data-for="graph" style="margin:0">
+<label><input type="checkbox" data-state="open" checked><i class="sw open"></i>Fix</label>
+<label><input type="checkbox" data-state="look" checked><i class="sw look"></i>Check</label>
+<label><input type="checkbox" data-state="unread" checked><i class="sw unread"></i>Not checked yet</label>
+<label><input type="checkbox" data-state="locked" checked><i class="sw locked"></i>No problem found</label>
+<span class="key" id="line-open"><i class="dash"></i>nothing checks who is asking</span>
+<span class="key" id="line-maybe"><i class="dash maybe"></i>probably</span>
+<span class="zoom">
+<button type="button" data-zoom="out" aria-label="Zoom out">&minus;</button>
+<button type="button" data-zoom="in" aria-label="Zoom in">+</button>
+<button type="button" data-zoom="fit">Fit</button>
+<button type="button" data-zoom="one">100%</button>
+</span>
+</span>
+<span class="bar" data-for="access" id="verb-key" style="margin:0"></span>
+</div>
+</header>
+<main class="wrap">
+<div class="scroll" id="main"></div>
+<aside id="panel" aria-live="polite"></aside>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const data = JSON.parse(document.getElementById('data').textContent);
+const byId = id => document.getElementById(id);
+const main = byId('main'), panel = byId('panel');
+const nodes = new Map(data.nodes.map(n => [n.key, n]));
+const lines = data.lines.filter(l => nodes.has(l.from) && nodes.has(l.to));
+const flags = data.reports.flatMap(r => r.checks.flatMap(c => c.findings.map(f => ({...f, report: r}))));
+const LEVELS = [['open', 'Fix this'], ['unread', 'Not checked yet'], ['look', 'Check this'], ['accepted', 'Accepted']];
+const BADGES = {open: 'FIX', look: 'CHECK', unread: 'NOT CHECKED', accepted: 'ON PURPOSE'};
+const COLUMNS = [['who', 'WHO'], ['gate', 'CHECK'], ['route', 'WAY IN'], ['table', 'DATA']];
+const KINDS = {role: 'Role', login: 'Database login', level: 'Not a role', check: 'Check in the app', policy: 'Database rule', rule: 'Database rule'};
+const VERBS = {select: ['R', 'Read'], insert: ['A', 'Add'], update: ['C', 'Change'], delete: ['D', 'Delete']};
+const several = data.apps.length + data.databases.length > 2 || data.apps.length > 1;
+const W = 190, H = 84, GAP_X = 70, GAP_Y = 12, PAD = 20, TOP = 46;
+
+const at = {view: 'all', tab: 'graph', selected: null};
+let drawn = null, scale = 1;
+
+// Small makers
+
+function el(tag, className, text) {
+  const made = document.createElement(tag);
+  if (className) made.className = className;
+  if (text != null) made.textContent = text;
+  return made;
+}
+function svgEl(tag, attributes, text) {
+  const made = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+  if (text != null) made.textContent = text;
+  return made;
+}
+function link(text, act, className = 'lnk') {
+  const made = el('button', className, text);
+  made.type = 'button';
+  made.onclick = act;
+  return made;
+}
+function group(title, items) {
+  if (!items.length) return '';
+  const box = el('div'), list = el('ul');
+  for (const item of items) { const li = el('li'); li.append(item); list.append(li); }
+  box.append(el('h3', '', title), list);
+  return box;
+}
+const place = spot => `${spot.path}:${spot.line}`;
+const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const live = list => list.filter(f => f.accepted == null);
+const levelOf = flag => flag.accepted == null ? flag.level : 'accepted';
+
+// What the current view covers
+
+function covered() {
+  const app = data.apps.find(a => a.key === at.view), db = data.databases.find(d => d.key === at.view);
+  if (app) {
+    const databases = data.databases.filter(d => d.links.some(l => l.app === app.folder));
+    return {app, databases, reports: new Set([app.key, ...databases.map(d => d.key)]),
+      has: n => n.apps.includes(app.folder) && (!n.scope.startsWith('db ') || databases.some(d => `db ${d.id}` === n.scope))};
+  }
+  if (db) {
+    const inside = new Set(data.nodes.filter(n => n.scope === `db ${db.id}`).map(n => n.key));
+    const wide = new Set([...inside].flatMap(k => [...reach(k)]));
+    return {db, databases: [db], reports: new Set([db.key]), has: n => wide.has(n.key)};
+  }
+  return {databases: data.databases, reports: new Set(data.reports.map(r => r.key)), has: () => true};
+}
+
+// Follows lines backwards from a node, then forwards, but never turns around.
+function reach(key) {
+  const seen = new Set([key]);
+  for (const [near, far] of [['from', 'to'], ['to', 'from']]) {
+    const waiting = [key], visited = new Set(waiting);
+    while (waiting.length) {
+      const here = waiting.pop();
+      for (const line of drawnLines()) {
+        if (line[near] === here && !visited.has(line[far])) { visited.add(line[far]); seen.add(line[far]); waiting.push(line[far]); }
+      }
+    }
+  }
+  return seen;
+}
+const drawnLines = () => drawn ? drawn.lines : lines;
+
+// Graph
+
+function overview() {
+  const stateOf = tally => tally.open ? 'open' : tally.unread ? 'unread' : tally.look ? 'look' : tally.checked ? 'locked' : '';
+  const badge = t => t.open ? `${t.open} TO FIX` : t.unread ? `${t.unread} NOT CHECKED` : t.look ? `${t.look} TO CHECK` : '';
+  const apps = data.apps.map(a => ({key: a.key, column: 'app', label: a.label, top: a.folder === '.' ? '' : a.folder, state: stateOf(a.tally),
+    badge: badge(a.tally), meta: count(a.routes, 'way in', 'ways in'), area: 'APP', opens: true}));
+  const dbs = data.databases.map(d => ({key: d.key, column: 'db', label: d.label, top: '', state: stateOf(d.tally),
+    badge: badge(d.tally), meta: d.tables ? count(d.tables, 'table') : 'No tables in the code', area: d.kind.toUpperCase(), opens: true}));
+  return {columns: [['app', 'APPS'], ['db', 'DATABASES']], nodes: [...apps, ...dbs], lines: data.databases.flatMap(d =>
+    d.links.map(l => ({from: `app:${l.app}`, to: d.key, kind: l.sure ? 'uses' : 'maybe', spot: l.spot})))};
+}
+
+function detail(cover) {
+  const kept = data.nodes.filter(cover.has), keys = new Set(kept.map(n => n.key));
+  return {columns: COLUMNS, nodes: kept.map(n => ({...n, top: n.column === 'table' || n.column === 'route' ? homeOf(n) : KINDS[n.kind], badge: BADGES[n.state] || '',
+    meta: n.verbs ? n.verbs.map(v => VERBS[v][1]).join(' · ') : n.column === 'table' ? '' : n.note || '', area: ''})),
+    lines: lines.filter(l => keys.has(l.from) && keys.has(l.to))};
+}
+function homeOf(node) {
+  if (node.scope.startsWith('db ')) return node.scope.slice(3);
+  return data.apps.find(a => a.folder === node.scope)?.label || node.scope.split('/').pop();
+}
+
+// Orders each column by what it connects to, so lines stay short and seldom cross.
+function arrange(graph) {
+  const used = graph.columns.filter(([c]) => graph.nodes.some(n => n.column === c));
+  const columns = used.map(([c]) => graph.nodes.filter(n => n.column === c));
+  const y = new Map(), near = new Map(graph.nodes.map(n => [n.key, []]));
+  for (const l of graph.lines) if (l.kind !== 'inherits') { near.get(l.from).push(l.to); near.get(l.to).push(l.from); }
+  for (const column of columns) column.forEach((n, i) => y.set(n.key, i * (H + GAP_Y)));
+
+  const wish = n => { const k = near.get(n.key); return k.length ? k.reduce((s, key) => s + y.get(key), 0) / k.length : y.get(n.key); };
+  for (let pass = 0; pass < 6; pass++) {
+    for (const column of columns) {
+      const wishes = new Map(column.map(n => [n.key, wish(n)]));
+      column.sort((a, b) => wishes.get(a.key) - wishes.get(b.key)).forEach((n, i) => y.set(n.key, i * (H + GAP_Y)));
+    }
+  }
+  const spots = new Map();
+  columns.forEach((column, i) => column.forEach(n => spots.set(n.key, {x: PAD + i * (W + GAP_X), y: TOP + y.get(n.key)})));
+  return {used, spots, width: PAD * 2 + columns.length * W + (columns.length - 1) * GAP_X,
+    height: TOP + Math.max(...columns.map(c => c.length), 1) * (H + GAP_Y) + PAD};
+}
+
+function rows(text, size, most) {
+  const words = text.split(/(?<=[\s/_.-])/).flatMap(w => w.match(new RegExp(`.{1,${size}}`, 'g')) || []), out = [''];
+  for (const word of words) (out[out.length - 1] + word).trimEnd().length > size ? out.push(word) : out[out.length - 1] += word;
+  if (out.length > most) { out.length = most; out[most - 1] = clip(out[most - 1] + '…………', size); }
+  return out;
+}
+const clip = (text, size) => text.length > size ? text.slice(0, size - 1).trimEnd() + '…' : text;
+
+function drawGraph() {
+  const graph = at.view === 'all' ? overview() : detail(covered());
+  main.replaceChildren();
+  if (!graph.nodes.length) { main.append(Object.assign(el('p', 'list', 'Nothing in the code to draw yet.'))); drawn = {...graph, cards: new Map(), paths: []}; return; }
+  const {used, spots, width, height} = arrange(graph);
+  const svg = svgEl('svg', {viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': 'Auth graph'});
+  const heads = svgEl('defs', {});
+  for (const kind of ['', 'open']) {
+    const head = svgEl('marker', {id: `arrow${kind}`, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, markerUnits: 'userSpaceOnUse', orient: 'auto'});
+    head.append(svgEl('path', {d: 'M0,0 L10,5 L0,10 z', class: `arrowhead ${kind}`}));
+    heads.append(head);
+  }
+  svg.append(heads);
+  used.forEach(([, title], i) => svg.append(svgEl('text', {class: 'wave', x: PAD + i * (W + GAP_X), y: 30}, title)));
+
+  const paths = graph.lines.map(line => {
+    const a = spots.get(line.from), b = spots.get(line.to), y1 = a.y + H / 2, y2 = b.y + H / 2, x1 = a.x + W, x2 = b.x, mid = (x1 + x2) / 2;
+    const inherits = line.kind === 'inherits';
+    const d = inherits ? `M${a.x},${y1} C${a.x - 18},${y1} ${a.x - 18},${y2} ${a.x},${y2}` : `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
+    const path = svgEl('path', {class: `edge ${line.kind}`, d, ...(inherits ? {} : {'marker-end': `url(#arrow${line.kind === 'open' ? 'open' : ''})`})});
+    svg.append(path);
+    return {line, path};
+  });
+
+  const cards = new Map();
+  for (const node of graph.nodes) {
+    const {x, y} = spots.get(node.key);
+    const g = svgEl('g', {class: `node ${node.state || ''} ${node.kind === 'level' ? 'level' : ''} ${node.off ? 'off' : ''}`, tabindex: 0, role: 'button', 'aria-label': `${node.label}. ${node.badge}`});
+    g.append(svgEl('title', {}, node.label), svgEl('rect', {class: 'card', x, y, width: W, height: H, rx: 8}), svgEl('rect', {class: 'stripe', x, y, width: 7, height: H, rx: 3}));
+    g.append(svgEl('text', {class: 'label', x: x + 16, y: y + 20}, clip(node.top, node.badge ? 22 - node.badge.length : 25)));
+    g.append(svgEl('text', {class: 'badge', x: x + W - 10, y: y + 20, 'text-anchor': 'end'}, node.badge));
+    rows(node.label, 23, 2).forEach((row, i) => g.append(svgEl('text', {class: 'body', x: x + 16, y: y + 39 + i * 15}, row)));
+    g.append(svgEl('text', {class: 'meta', x: x + 16, y: y + (node.area ? 60 : 74)}, clip(node.meta.replace(/\s+/g, ' '), 29)));
+    if (node.area) g.append(svgEl('text', {class: 'meta area', x: x + 16, y: y + 75}, node.area));
+    g.onclick = event => { event.stopPropagation(); go({selected: node.key}); };
+    g.ondblclick = () => { if (node.opens) go({view: node.key, selected: null}); };
+    g.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go({selected: node.key}); } };
+    svg.append(g);
+    cards.set(node.key, g);
+  }
+  svg.onclick = () => go({selected: null});
+  main.append(svg);
+  drawn = {...graph, cards, paths, svg, width};
+  setScale(Math.max(.62, Math.min(1, (main.clientWidth - 2) / width)));
+  byId('line-open').hidden = !graph.lines.some(l => l.kind === 'open');
+  byId('line-maybe').hidden = !graph.lines.some(l => l.kind === 'maybe');
+}
+function setScale(value) {
+  scale = Math.max(.3, Math.min(2.2, value));
+  if (drawn?.svg) drawn.svg.style.width = `${Math.round(drawn.width * scale)}px`;
+}
+
+function paint() {
+  const lit = drawn.cards.has(at.selected) ? reach(at.selected) : null;
+  const words = byId('q').value.trim().toLowerCase();
+  const states = new Set([...document.querySelectorAll('[data-state]:checked')].map(b => b.dataset.state));
+  const wanted = n => {
+    const state = n.state === 'accepted' ? 'locked' : n.state;
+    return (!state || states.has(state)) && (!words || `${n.label} ${n.top} ${n.meta} ${n.note || ''}`.toLowerCase().includes(words));
+  };
+  const faded = new Set(drawn.nodes.filter(n => !wanted(n)).map(n => n.key));
+  drawn.svg?.classList.toggle('dim', !!lit);
+  for (const [key, card] of drawn.cards) {
+    card.classList.toggle('hl', !!lit?.has(key));
+    card.classList.toggle('sel', key === at.selected);
+    card.classList.toggle('nomatch', faded.has(key));
+  }
+  for (const {line, path} of drawn.paths) {
+    path.classList.toggle('hl', !!lit && lit.has(line.from) && lit.has(line.to));
+    path.classList.toggle('nomatch', faded.has(line.from) || faded.has(line.to));
+  }
+}
+
+// Flags, in plain words first and with the developer's part folded away
+
+function flagBox(flag, where) {
+  const level = levelOf(flag), box = el('div', `flag ${level}`);
+  if (where) box.append(el('div', 'kind', flag.report.title));
+  box.append(el('strong', '', flag.title));
+  if (flag.risk) box.append(el('p', '', flag.risk));
+  if (level === 'accepted') box.append(el('p', '', `Accepted: ${flag.accepted}`));
+  else if (flag.fix) box.append(el('p', '', `What to do: ${flag.fix}`));
+  const dev = el('details', 'dev');
+  dev.append(el('summary', '', 'For a developer'), el('div', 'note', place(flag.spot)), el('pre', '', flag.spot.text));
+  if (flag.code) dev.append(el('pre', '', flag.code));
+  dev.append(el('div', 'note', flag.key));
+  box.append(dev);
+  return box;
+}
+
+// Side panel
+
+function drawPanel() {
+  panel.replaceChildren();
+  const target = at.tab === 'graph' && at.selected ? at.selected : null;
+  const app = data.apps.find(a => a.key === (target || at.view)), db = data.databases.find(d => d.key === (target || at.view));
+  if (target && nodes.has(target)) return nodePanel(nodes.get(target));
+  if (target) panel.append(link('← Everything', () => go({selected: null}), 'lnk back'));
+  else if (at.view !== 'all' && several) panel.append(link('← Everything', () => go({view: 'all', selected: null}), 'lnk back'));
+
+  if (app) appPanel(app, target);
+  else if (db) databasePanel(db, target);
+  else rootPanel();
+  if (at.tab === 'fixes') checksList();
+}
+
+function topFlags(list) {
+  const out = [];
+  for (const [level, title] of LEVELS.slice(0, 3)) {
+    const some = live(list).filter(f => f.level === level);
+    out.push(group(`${title} · ${some.length}`, some.slice(0, 6).map(f => link(f.title, () => find(f)))));
+    if (some.length > 6) out.push(link(`${some.length - 6} more`, () => go({tab: 'fixes'})));
+  }
+  return out;
+}
+function rootPanel() {
+  panel.append(el('div', 'kind', 'Everything'), el('h2', '', data.name));
+  if (at.tab !== 'fixes') panel.append(...topFlags(flags));
+}
+function appPanel(app, target) {
+  const mine = data.databases.filter(d => d.links.some(l => l.app === app.folder));
+  panel.append(el('div', 'kind', 'App'), el('h2', '', app.label), el('p', 'muted', `${app.folder === '.' ? '' : app.folder + ' · '}${count(app.routes, 'way in', 'ways in')}`));
+  if (target) panel.append(link('Open this app ›', () => go({view: app.key, selected: null}), 'go'));
+  if (at.tab !== 'fixes') panel.append(...topFlags(flags.filter(f => f.report.key === app.key)));
+  panel.append(group('Databases it uses', mine.map(d => proven(d.label, d.links.find(l => l.app === app.folder), () => go({view: d.key, selected: null, tab: 'graph'})))),
+    group('Shared code it uses', app.uses.map(u => proven(u.label, u))));
+}
+function databasePanel(db, target) {
+  panel.append(el('div', 'kind', `Database · ${db.kind}`), el('h2', '', db.label), el('p', 'muted', db.tables ? count(db.tables, 'table') : 'No tables in the code'));
+  if (target) panel.append(link('Open this database ›', () => go({view: db.key, selected: null}), 'go'));
+  if (db.inApp) panel.append(el('p', '', 'It has no locks of its own for each user, so the apps that use it are its only protection.'));
+  if (at.tab !== 'fixes') panel.append(...topFlags(flags.filter(f => f.report.key === db.key)));
+  panel.append(db.links.length ? group('Apps that use it', db.links.map(l => proven(data.apps.find(a => a.folder === l.app).label, l, () => go({view: `app:${l.app}`, selected: null, tab: 'graph'}))))
+    : el('p', 'muted', 'No app here uses it.'));
+}
+function proven(label, linked, act) {
+  const box = el('div');
+  box.append(act ? link(label, act) : el('span', '', label), el('div', 'note', `${linked.sure === false ? 'Probably, from ' : ''}${place(linked.spot)}`));
+  return box;
+}
+
+function nodePanel(node) {
+  panel.append(link('← Back', () => go({selected: null}), 'lnk back'));
+  panel.append(el('div', 'kind', `${KINDS[node.kind] || (node.column === 'route' ? 'Way in' : 'Table')} · ${homeOf(node)}`), el('h2', '', node.label));
+  if (node.column === 'who' && node.note) panel.append(el('p', 'muted', node.note));
+  if (node.verbs) panel.append(el('p', 'muted', node.verbs.map(v => VERBS[v][1]).join(', ')));
+  if (node.off) panel.append(el('p', '', 'This rule is written but not used, because the lock on its table is off.'));
+  if (node.limits) panel.append(el('p', '', 'This rule only narrows what the other rules allow.'));
+  flags.filter(f => f.about === node.key).forEach(f => panel.append(flagBox(f)));
+
+  for (const [title, near, far] of [['Let in by', 'to', 'from'], ['Leads to', 'from', 'to']]) {
+    const some = drawn.lines.filter(l => l[near] === node.key);
+    panel.append(group(node.column === 'who' && near === 'to' ? 'Included in' : title, some.map(l => proven(nodes.get(l[far]).label, l, () => go({selected: l[far]})))));
+  }
+  const proof = el('div');
+  proof.append(el('h3', '', 'In the code'));
+  node.spots.forEach(s => proof.append(el('div', 'note', place(s)), el('pre', '', s.text)));
+  panel.append(proof);
+}
+
+function find(flag) {
+  const node = nodes.get(flag.about);
+  if (!node) return at.view === flag.about ? go({tab: 'fixes'}) : go({view: known(flag.about) ? flag.about : 'all', selected: null, tab: known(flag.about) ? 'graph' : 'fixes'});
+  if (at.view !== 'all' && covered().has(node)) return go({tab: 'graph', selected: node.key});
+  go({view: node.scope.startsWith('db ') ? `db:${node.scope.slice(3)}` : `app:${node.apps[0]}`, tab: 'graph', selected: node.key});
+}
+const known = key => data.apps.some(a => a.key === key) || data.databases.some(d => d.key === key);
+
+// What to fix
+
+function drawFixes() {
+  const cover = covered(), words = byId('q').value.trim().toLowerCase(), list = el('div', 'list');
+  if (at.view === 'all' && data.problems.length) {
+    const box = el('details', 'flag open');
+    box.append(el('summary', '', `${count(data.problems.length, 'note')} left off the graph, because the code doesn't back them up`), ...data.problems.map(p => el('p', 'note', p)));
+    list.append(box);
+  }
+  for (const [level, title] of LEVELS) {
+    const some = flags.filter(f => cover.reports.has(f.report.key) && levelOf(f) === level && (!words || `${f.title} ${f.risk} ${f.on} ${f.report.title}`.toLowerCase().includes(words)));
+    if (!some.length) continue;
+    const heading = el('h2');
+    heading.append(el('i', `sw ${level === 'accepted' ? '' : level}`), `${title} · ${some.length}`);
+    list.append(heading);
+
+    const alike = Map.groupBy ? Map.groupBy(some, f => `${f.report.key} ${f.check}`) : new Map(some.map(f => [f.key, [f]]));
+    for (const same of alike.values()) {
+      list.append(...same.slice(0, 3).map(f => flagBox(f, true)));
+      if (same.length <= 3) continue;
+      const rest = el('details', 'flag');
+      rest.append(el('summary', '', `${same.length - 3} more like this in ${same[0].report.title}`), ...same.slice(3).map(f => flagBox(f)));
+      list.append(rest);
+    }
+  }
+  if (!list.children.length) list.append(el('p', '', words ? 'Nothing matches.' : 'Nothing to fix was found in the code.'));
+  main.replaceChildren(list);
+}
+
+function checksList() {
+  const cover = covered();
+  for (const report of data.reports.filter(r => cover.reports.has(r.key))) {
+    panel.append(group(report.title, report.checks.map(c => {
+      const row = el('div', `tick ${c.state}`), state = {open: 'Fix', look: 'Check', unread: 'Not checked yet', locked: 'No problem found', nothing: 'Nothing here'}[c.state];
+      const mark = el('i', `sw ${c.state}`);
+      mark.title = state;
+      row.append(mark, el('span', '', c.state === 'nothing' ? `${c.name} (nothing here)` : c.name));
+      row.setAttribute('aria-label', `${c.name}: ${state}`);
+      return row;
+    })));
+  }
+}
+
+// Who can do what
+
+function verbRow(cell) {
+  const row = el('div', 'verbs');
+  for (const [verb, [letter, word]] of Object.entries(VERBS)) {
+    const has = cell[verb], box = el('span', `verb ${has || 'none'}`, has ? letter : '');
+    if (has) { box.title = `${word} ${has === 'all' ? 'everything' : 'some of it'}`; box.setAttribute('role', 'img'); box.setAttribute('aria-label', box.title); }
+    row.append(box);
+  }
+  return row;
+}
+function drawAccess() {
+  const cover = covered(), words = byId('q').value.trim().toLowerCase();
+  const shown = data.access.filter(r => cover.has(nodes.get(r.key)) && (!words || [r.key, ...Object.keys(r.cells)].some(k => nodes.get(k).label.toLowerCase().includes(words))));
+  const people = data.nodes.filter(n => n.column === 'who' && shown.some(r => r.cells[n.key]));
+  if (!people.length) return main.replaceChildren(el('p', 'list', words ? 'Nothing matches.' : 'No access has been read from the code yet.'));
+
+  const table = el('table'), thead = el('thead'), body = el('tbody'), head = el('tr');
+  head.append(el('td'), ...people.map(p => {
+    const th = el('th', '', p.label), about = [p.note, several && at.view === 'all' ? homeOf(p) : ''].filter(Boolean).join(' · ');
+    th.scope = 'col';
+    if (about) th.append(el('span', 'note', about));
+    return th;
+  }));
+  thead.append(head);
+  for (const row of shown) {
+    const tr = el('tr'), th = el('th'), node = nodes.get(row.key);
+    th.scope = 'row';
+    th.append(link(node.label, () => find({about: node.key})));
+    if (several) th.append(el('span', 'note', homeOf(node)));
+    tr.append(th, ...people.map(p => {
+      const td = el('td'), cell = row.cells[p.key];
+      if (cell) td.append(cell.use ? Object.assign(el('span', '', '✓'), {title: 'Can use it'}) : verbRow(cell));
+      return td;
+    }));
+    body.append(tr);
+  }
+  table.append(thead, body);
+  main.replaceChildren(table);
+}
+
+// Moving around. The address holds the place, so the Back button works.
+
+function go(change) {
+  const next = {...at, ...change};
+  const hash = '#' + [next.view, next.tab, next.selected || ''].map(encodeURIComponent).join('/');
+  if (location.hash === hash) show(); else location.hash = hash;
+}
+function show() {
+  const [view, tab, selected] = location.hash.slice(1).split('/').map(decodeURIComponent);
+  const moved = at.view !== (view || at.view) || !drawn;
+  at.view = known(view) ? view : view === 'all' || several ? 'all' : data.apps[0].key;
+  at.tab = ['graph', 'access', 'fixes'].includes(tab) ? tab : 'graph';
+  at.selected = selected || null;
+
+  document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === at.tab));
+  document.querySelectorAll('[data-for]').forEach(b => { b.hidden = b.dataset.for !== at.tab; });
+  const crumbs = byId('crumbs'), here = at.view === 'all' ? '' : at.view.replace(/^app:|^db:/, '');
+  crumbs.replaceChildren(here ? link('Everything', () => go({view: 'all', selected: null})) : 'Everything');
+  if (here) crumbs.append(` › ${data.apps.find(a => a.key === at.view)?.label || here}`);
+
+  if (at.tab === 'graph') {
+    if (moved || !main.contains(drawn.svg)) { drawn = null; drawGraph(); }
+    paint();
+    if (at.selected) drawn.cards.get(at.selected)?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  } else if (at.tab === 'access') drawAccess();
+  else drawFixes();
+  drawPanel();
+}
+
+const total = level => live(flags).filter(f => f.level === level).length;
+byId('name').textContent = data.name;
+document.title = `${data.name} auth graph`;
+byId('stats').textContent = [count(data.apps.length, 'app'), count(data.databases.length, 'database'), count(data.nodes.filter(n => n.column === 'route').length, 'way in', 'ways in'),
+  `${total('open')} to fix`, `${total('look')} to check`, `${total('unread')} not checked yet`].join(' · ');
+for (const [, [letter, word]] of Object.entries(VERBS)) { const k = el('span', 'key'); k.append(el('b', '', letter), word); byId('verb-key').append(k); }
+for (const [kind, word] of [['all', 'everything'], ['some', 'some of it']]) { const k = el('span', 'key'); k.append(el('i', `verb ${kind}`), word); byId('verb-key').append(k); }
+
+document.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => go({tab: b.dataset.tab}); });
+document.querySelectorAll('[data-state]').forEach(b => { b.onchange = paint; });
+document.querySelectorAll('[data-zoom]').forEach(b => { b.onclick = () => setScale({in: scale * 1.2, out: scale / 1.2, fit: (main.clientWidth - 2) / drawn.width, one: 1}[b.dataset.zoom]); });
+byId('q').oninput = () => { if (at.tab === 'graph') paint(); else if (at.tab === 'access') drawAccess(); else drawFixes(); };
+addEventListener('hashchange', show);
+addEventListener('keydown', e => { if (e.key === 'Escape' && at.selected) go({selected: null}); });
+show();
+</script>
+</body>
+</html>
