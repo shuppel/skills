@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__NAME__ dependency graph</title>
+<meta name="claude:search" content="An interactive map of a codebase: modules as cards in layers, imports as lines from a module down to what it needs, and the imports that break the layering drawn in coral. Click a module to trace what it needs and what needs it. Resembles a package graph or architecture diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap">
+<style>
+/* The spec graph's sibling: same paper and ink, same Shupp titles, same lit toolbar.
+   There, lines are plans. Here they are imports, and coral is kept for the ones that tangle. */
+@font-face{font-family:"Shupp";src:url(data:font/otf;base64,__FONT__) format("opentype");font-display:swap}
+:root{color-scheme:light dark;
+  --bg:light-dark(#f3f0ea,#15161b);--panel:light-dark(#fbfaf7,#1d1e25);--ink:light-dark(#24262e,#e7e8ee);
+  --mute:light-dark(#686c79,#9ca0ad);--line:light-dark(#d9d4ca,#2f313b);--dot:light-dark(#d6d0c4,#262832);
+  --wire:light-dark(#b9b2a4,#4c505f);--band:light-dark(rgba(90,75,45,.045),rgba(255,255,255,.028));
+  --tangle:#e07a6e;--tangle-ink:light-dark(#b2483b,#f0988d);
+  --l0:#5e92e0;--l1:#4fb3bf;--l2:#5fbf8a;--l3:#d9a63c;--l4:#9379e3;--l5:#c77fa8;--l6:#8a93a6;--l7:#a3a05a;
+  --shadow:light-dark(0 1px 0 #fff inset,0 1px 0 rgba(255,255,255,.05) inset),light-dark(0 6px 18px rgba(60,50,30,.08),0 8px 22px rgba(0,0,0,.35));
+  --side:352px;--title:"Shupp","IBM Plex Sans",system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow:hidden}
+button,input{font:inherit;color:inherit}
+button{text-transform:lowercase;cursor:pointer}
+:is(button,input):focus-visible{outline:2px solid var(--l0);outline-offset:2px}
+
+.brand{position:fixed;left:max(1.4vw,14px);top:14px;z-index:3;display:flex;align-items:center;gap:14px}
+h1{margin:0;font:400 34px/1 var(--title);text-transform:lowercase}
+.seg{display:flex;gap:4px;flex-wrap:wrap}
+.seg button{min-height:34px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:14px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+
+.tools{position:fixed;right:calc(var(--side) + 14px);top:14px;z-index:3;display:flex;gap:3px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+#glow{color:light-dark(rgb(236 178 104),rgb(150 185 255));position:absolute;left:-12px;top:-12px;width:calc(100% + 24px);height:calc(100% + 24px);pointer-events:none;z-index:-1;border-radius:20px}
+.tools :is(button,input){min-height:36px;min-width:36px;padding:0 10px;border:0;border-radius:9px;background:var(--panel);color:var(--mute);font-size:14px;transition:color .25s,box-shadow .25s}
+.tools input{width:150px;color:var(--ink)}
+.tools input::placeholder{color:var(--mute);opacity:1}
+.tools button:is(:hover,:focus-visible,[aria-expanded=true]),.tools input:focus{color:var(--ink);outline:none;box-shadow:inset 0 0 0 1px light-dark(rgba(180,120,40,.28),rgba(150,185,255,.3)),inset 0 1px 0 light-dark(rgba(255,255,255,.9),rgba(255,255,255,.12))}
+#more{display:none}
+
+.menu{position:fixed;right:calc(var(--side) + 14px);top:66px;z-index:5;width:290px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--panel);box-shadow:var(--shadow);font-size:14px;
+  opacity:0;transform:translateY(-6px) scale(.98);transform-origin:top right;visibility:hidden;transition:opacity .22s ease,transform .22s ease,visibility 0s .22s}
+.menu.open{opacity:1;transform:none;visibility:visible;transition:opacity .22s ease,transform .22s ease}
+.menu p{margin:12px 0 6px;color:var(--mute)}.menu p:first-child{margin-top:0}
+.menu .seg button{background:transparent}.menu .seg[data-key] button[aria-pressed=true]{background:var(--ink)}
+#layers button::before,.kind::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--h);margin-right:6px;vertical-align:1px}
+#layers button[aria-pressed]{background:transparent;color:var(--ink);border-color:var(--line)}
+#layers button[aria-pressed=false]{opacity:.45;text-decoration:line-through}
+
+#canvas{position:fixed;inset:0 var(--side) 0 0;overflow:hidden;cursor:grab;touch-action:none;background-image:radial-gradient(var(--dot) 1.2px,transparent 1.3px)}
+#canvas.drag{cursor:grabbing}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+.band{position:absolute;border-radius:20px;background:var(--band);pointer-events:none}
+.band>div{position:absolute;left:20px;top:16px;width:178px}
+.band b{display:block;font:400 25px/1 var(--title);text-transform:lowercase}
+.band b::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--h);margin-right:9px;vertical-align:3px}
+.band small{display:block;margin-top:7px;font-size:13px;line-height:1.3;color:var(--mute)}
+#edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible}
+#edges path{fill:none;stroke:var(--wire);stroke-width:1.5;transition:opacity .2s}
+#edges .tangle{stroke:var(--tangle);stroke-width:1.8;stroke-dasharray:7 5}
+#edges .cone{opacity:.45}
+#edges .on{stroke:var(--ink);opacity:.85;stroke-width:1.8}
+#edges .tangle.on{stroke:var(--tangle);opacity:1;stroke-width:2.6}
+#edges .thin{stroke-width:.9}
+#edges .dim{opacity:.07}
+.node{position:absolute;width:212px;height:46px;padding:0 12px 0 18px;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:var(--shadow);text-align:left;overflow:hidden;transition:opacity .2s,border-color .2s}
+.node::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:var(--h)}
+.node b{display:block;font-weight:500;font-size:16px;line-height:1.2;text-transform:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node i{position:absolute;right:10px;top:9px;width:8px;height:8px;border-radius:50%;background:var(--tangle)}
+.node:has(i){padding-right:24px}
+.node.sel{border-color:var(--h);box-shadow:0 0 0 2px var(--h)}
+.node.dim{opacity:.22}
+
+.pop{position:fixed;z-index:4;width:270px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel);box-shadow:var(--shadow);font-size:14px;line-height:1.45;pointer-events:none;opacity:0;transform:translateY(4px);transition:opacity .18s ease,transform .18s ease}
+.pop.open{opacity:1;transform:none}
+.pop p{margin:6px 0 0;color:var(--mute)}.pop .say{color:var(--ink)}.pop b{font-weight:500}
+
+#side{position:fixed;z-index:4;top:0;right:0;bottom:0;width:var(--side);padding:22px 22px 40px;background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;overscroll-behavior:contain;font-size:15px;line-height:1.5}
+h2{margin:0 0 6px;font:400 30px/1.05 var(--title);text-transform:lowercase;overflow-wrap:anywhere}
+#side p{margin:0 0 10px;color:var(--mute)}
+#side p.say{color:var(--ink);font-size:16px}
+h3{display:flex;justify-content:space-between;gap:10px;margin:24px 0 6px;padding-top:14px;border-top:1px solid var(--line);font-weight:500;font-size:15px;text-transform:lowercase}
+h3 span{color:var(--mute);font-weight:400}
+.close{float:right;min-height:36px;margin:0 0 8px 10px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:transparent;font-size:14px}
+.rows{list-style:none;margin:0;padding:0}
+.rows button{display:flex;align-items:baseline;gap:8px;width:100%;min-height:32px;padding:4px 8px;margin-left:-8px;border:0;border-radius:8px;background:none;text-align:left;text-transform:none}
+.rows button:hover{background:var(--band)}
+.rows b{font-weight:400;overflow-wrap:anywhere}
+.rows i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--h);transform:translateY(-1px)}
+.rows em{margin-left:auto;padding-left:8px;font-style:normal;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rows code,.at{display:block;font:13px/1.5 "IBM Plex Mono",monospace;color:var(--mute);overflow-wrap:anywhere}
+.rows .bad{color:var(--tangle-ink)}
+.at{padding:0 0 6px 15px}
+.does{display:block;padding:0 0 10px 15px;font-size:14px;line-height:1.45;color:var(--mute)}
+.at:has(+.does){padding-bottom:0;color:var(--ink)}
+.views{margin:0 0 16px}
+.views button{background:transparent}
+#side .views button[aria-pressed=true]{background:var(--ink)}
+.wide{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th{font-weight:400;text-align:left;color:var(--mute);padding:3px 0;white-space:nowrap}
+thead th,td{text-align:right;padding:3px 0 3px 7px}
+td.no{color:var(--line)}td.bad{color:var(--tangle-ink);font-weight:600}
+@media(max-width:1000px){
+  :root{--side:0px}
+  #side{width:min(380px,100vw);transform:translateX(102%);visibility:hidden;transition:transform .4s cubic-bezier(.25,1,.5,1),visibility 0s .4s}
+  #side.open{transform:none;visibility:visible;transition:transform .4s cubic-bezier(.25,1,.5,1)}
+  #more{display:block}
+}
+@media(max-width:760px){h1{font-size:28px}.brand{gap:10px}.tools{top:62px;left:14px;right:14px}.tools input{flex:1;width:0}.menu{top:114px}#zin,#zout{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="brand"><h1>__NAME__</h1><div class="seg" id="graphs"></div></div>
+<nav class="tools" id="tools">
+  <canvas id="glow" aria-hidden="true"></canvas>
+  <input id="find" type="search" placeholder="find a module  /" aria-label="find a module">
+  <button id="fit">fit</button>
+  <button id="zin" aria-label="zoom in">+</button>
+  <button id="zout" aria-label="zoom out">−</button>
+  <button id="filter" aria-expanded="false" aria-controls="menu">filter</button>
+  <button id="more">overview</button>
+</nav>
+<div class="menu" id="menu" role="dialog" aria-label="filter">
+  <p>lines</p>
+  <div class="seg" data-key="lines"><button data-v="structural">structural</button><button data-v="every">every</button><button data-v="tangles">tangles</button></div>
+  <p>when a module is picked, follow</p>
+  <div class="seg" data-key="follow"><button data-v="both">both ways</button><button data-v="needs">needs</button><button data-v="users">needed by</button></div>
+  <p>show</p>
+  <div class="seg" id="layers"></div>
+</div>
+<main id="canvas" aria-label="dependency graph"><div id="world"><div id="bands"></div><svg id="edges"></svg><div id="nodes"></div></div></main>
+<div class="pop" id="pop" role="tooltip"></div>
+<aside id="side" aria-label="details"></aside>
+
+<script type="application/json" id="graph">__GRAPH__</script>
+<script>
+{
+  const G = JSON.parse(document.getElementById('graph').textContent);
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const canvas = $('canvas'), world = $('world'), side = $('side'), pop = $('pop');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // A link names a module in plain letters, so it survives being pasted anywhere.
+  const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const walk = (id, step, seen = new Set()) => {
+    step[id].forEach(n => { if (!seen.has(n)) { seen.add(n); walk(n, step, seen); } });
+    return seen;
+  };
+
+  const graphs = G.graphs.map(g => {
+    const byId = Object.fromEntries(g.modules.map(m => [m.id, m]));
+    const needs = Object.fromEntries(g.modules.map(m => [m.id, []]));
+    const users = Object.fromEntries(g.modules.map(m => [m.id, []]));
+    g.edges.forEach(e => { needs[e.from].push(e.to); users[e.to].push(e.from); });
+    const layers = [...g.layers];
+    if (g.modules.some(m => m.layer === null)) layers.push({name: 'no layer yet', note: 'Give these a layer in depgraph.json'});
+    g.modules.forEach(m => { m.layer ??= layers.length - 1; m.slug = `${slug(g.name)}-${slug(m.label)}`; });
+    const cone = step => Object.fromEntries(g.modules.map(m => {
+      const reached = walk(m.id, step);
+      reached.delete(m.id);
+      return [m.id, reached];
+    }));
+    const tangles = g.edges.filter(e => e.kind !== 'clean');
+    return {...g, layers, byId, needs, users, below: cone(needs), above: cone(users), tangles, tangled: new Set(tangles.map(e => e.from))};
+  });
+
+  const state = {view: 'overview', lines: 'structural', follow: 'both', hidden: new Set()};
+  let g = graphs[0], picked = null, pos = {}, bands = [];
+  const hue = layer => `--h:var(--l${layer % 8})`;
+
+  // Layout: one band per layer, rows of cards inside it, each row ordered to sit near what it touches.
+  const NW = 212, NH = 46, GAP = 18, ROW = 32, PER_ROW = 6, PAD = 22, BETWEEN = 46, GUTTER = 210;
+  const WIDTH = GUTTER + PER_ROW * (NW + GAP) - GAP + PAD;
+
+  const depthInLayer = (id, memo) => {
+    if (id in memo) return memo[id];
+    memo[id] = 0;
+    const peers = g.needs[id].filter(n => g.byId[n].layer === g.byId[id].layer);
+    return memo[id] = Math.max(0, ...peers.map(n => depthInLayer(n, memo) + 1));
+  };
+  const rowsOf = modules => {
+    const memo = {}, rows = Math.ceil(modules.length / PER_ROW);
+    const sorted = [...modules].sort((a, b) => depthInLayer(b.id, memo) - depthInLayer(a.id, memo) || a.label.localeCompare(b.label));
+    const size = Math.ceil(modules.length / rows);
+    return Array.from({length: rows}, (_, i) => sorted.slice(i * size, (i + 1) * size));
+  };
+  const arrange = () => {
+    pos = {}; bands = [];
+    const rows = [];
+    let y = 0;
+    g.layers.forEach((layer, i) => {
+      const modules = g.modules.filter(m => m.layer === i);
+      if (state.hidden.has(i) || !modules.length) return;
+      const top = y;
+      y += PAD;
+      rowsOf(modules).forEach(row => { rows.push({row, y}); y += NH + ROW; });
+      y += PAD - ROW;
+      bands.push({layer, i, y: top, h: y - top, n: modules.length});
+      y += BETWEEN;
+    });
+    const spread = ({row, y}) => row.forEach((m, j) => {
+      pos[m.id] = {x: GUTTER + (PER_ROW - row.length) * (NW + GAP) / 2 + j * (NW + GAP), y};
+    });
+    rows.forEach(spread);
+    for (let pass = 0; pass < 12; pass++) for (const r of pass % 2 ? [...rows].reverse() : rows) {
+      const pull = Object.fromEntries(r.row.map(m => {
+        const near = [...g.needs[m.id], ...g.users[m.id]].filter(n => pos[n] && pos[n].y !== r.y);
+        return [m.id, near.length ? near.reduce((sum, n) => sum + pos[n].x, 0) / near.length : pos[m.id].x];
+      }));
+      r.row.sort((a, b) => pull[a.id] - pull[b.id]);
+      spread(r);
+    }
+  };
+
+  const path = (from, to) => {
+    const a = pos[from], b = pos[to], x1 = a.x + NW / 2, x2 = b.x + NW / 2;
+    if (a.y === b.y) {
+      const y = a.y + NH, dip = y + Math.min(34, 16 + Math.abs(x2 - x1) / 40);
+      return `M${x1} ${y}C${x1} ${dip} ${x2} ${dip} ${x2} ${y}`;
+    }
+    const down = a.y < b.y, y1 = down ? a.y + NH : a.y, y2 = down ? b.y : b.y + NH;
+    const bend = Math.max(26, Math.abs(y2 - y1) * .45) * (down ? 1 : -1);
+    return `M${x1} ${y1}C${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}`;
+  };
+
+  const drawn = e => {
+    if (!pos[e.from] || !pos[e.to]) return false;
+    if (e.kind !== 'clean') return true;
+    if (state.lines === 'tangles') return false;
+    return state.lines === 'every' || !e.implied || e.from === picked || e.to === picked;
+  };
+  const lit = () => {
+    if (!picked) return null;
+    const keep = new Set([picked]);
+    if (state.follow !== 'users') g.below[picked].forEach(n => keep.add(n));
+    if (state.follow !== 'needs') g.above[picked].forEach(n => keep.add(n));
+    return keep;
+  };
+  // A line belongs to the picked cone when it lies wholly below the module or wholly above it.
+  const inCone = e => {
+    const under = n => n === picked || g.below[picked].has(n), over = n => n === picked || g.above[picked].has(n);
+    return (state.follow !== 'users' && under(e.from) && under(e.to)) || (state.follow !== 'needs' && over(e.from) && over(e.to));
+  };
+
+  const matches = (m, wanted) => `${m.label} ${Object.values(m.says).join(' ')}`.toLowerCase().includes(wanted);
+  const paint = () => {
+    const keep = lit(), wanted = $('find').value.trim().toLowerCase();
+    $('nodes').querySelectorAll('.node').forEach(n => {
+      const m = g.byId[n.dataset.id];
+      n.classList.toggle('sel', m.id === picked);
+      n.classList.toggle('dim', wanted ? !matches(m, wanted) : !!keep && !keep.has(m.id));
+    });
+    $('edges').innerHTML = g.edges.filter(drawn)
+      .sort((a, b) => (a.kind !== 'clean') - (b.kind !== 'clean'))
+      .map(e => {
+        const cone = picked && inCone(e), on = cone && (e.from === picked || e.to === picked);
+        const cls = [e.kind !== 'clean' && 'tangle', on ? 'on' : cone && 'cone', e.implied && 'thin', ((picked && !cone) || wanted) && 'dim'].filter(Boolean).join(' ');
+        return `<path class="${cls}" d="${path(e.from, e.to)}"/>`;
+      }).join('');
+  };
+  const render = () => {
+    arrange();
+    $('bands').innerHTML = bands.map(b => `<div class="band" style="left:0;top:${b.y}px;width:${WIDTH}px;height:${b.h}px;${hue(b.i)}"><div><b>${esc(b.layer.name)}</b><small>${esc(b.layer.note)}</small></div></div>`).join('');
+    $('nodes').innerHTML = g.modules.filter(m => pos[m.id]).map(m => `<button class="node" data-id="${esc(m.id)}" style="left:${pos[m.id].x}px;top:${pos[m.id].y}px;${hue(m.layer)}"><b>${esc(m.label)}</b>${g.tangled.has(m.id) ? '<i title="starts a tangle"></i>' : ''}</button>`).join('');
+    $('graphs').innerHTML = graphs.length > 1 ? graphs.map((x, i) => `<button data-i="${i}" aria-pressed="${x === g}">${esc(x.name)}</button>`).join('') : '';
+    $('layers').innerHTML = g.layers.map((l, i) => `<button data-layer="${i}" style="${hue(i)}" aria-pressed="${!state.hidden.has(i)}">${esc(l.name)}</button>`).join('');
+    document.querySelectorAll('.seg[data-key] button').forEach(b => b.setAttribute('aria-pressed', state[b.parentElement.dataset.key] === b.dataset.v));
+    paint();
+  };
+
+  // The side panel: the whole graph until a module is picked, then that module.
+  const row = (id, extra = '', cls = '') => `<button data-go="${esc(id)}"><i style="${hue(g.byId[id].layer)}"></i><b class="${cls}">${esc(g.byId[id].label)}</b>${extra === '' ? '' : `<em>${extra}</em>`}</button>`;
+  const top = cones => g.modules.map(m => [m.id, cones[m.id].size ?? cones[m.id].length]).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    .filter(([, n]) => n).map(([id, n]) => `<li>${row(id, n)}</li>`).join('');
+  const matrix = () => {
+    const cells = g.layers.map(() => g.layers.map(() => 0));
+    g.edges.forEach(e => cells[g.byId[e.from].layer][g.byId[e.to].layer]++);
+    return `<div class="wide"><table><thead><tr><th>from ↓ to →</th>${g.layers.map((_, j) => `<th>${j + 1}</th>`).join('')}</tr></thead><tbody>${cells.map((line, i) =>
+      `<tr><th>${i + 1} ${esc(g.layers[i].name)}</th>${line.map((n, j) => `<td class="${!n ? 'no' : j < i ? 'bad' : ''}">${n || '·'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  };
+  // Tangles grouped by the module they pull on, since one move often clears the whole group.
+  const tangleList = () => {
+    const groups = Map.groupBy ? Map.groupBy(g.tangles, e => e.to) : g.tangles.reduce((m, e) => m.set(e.to, [...(m.get(e.to) ?? []), e]), new Map());
+    return [...groups].sort((a, b) => b[1].length - a[1].length).map(([id, es]) =>
+      `<li>${row(id, es.length, 'bad')}<span class="at">from ${es.map(e => esc(g.byId[e.from].label)).join(', ')}</span></li>`).join('');
+  };
+  const does = said => `<span class="does">${said ? esc(said) : 'Doesn’t say yet. An opening comment in the file would show here.'}</span>`;
+  // A folder's own line comes first, then each file inside it.
+  const inside = m => m.files.length > 1 ? m.files.map(f => `<li><span class="at">${esc(f.startsWith(m.id) ? f.slice(m.id.length) : f)}</span>${does(m.says[f])}</li>`).join('') : '';
+  const files = () => g.layers.map((layer, i) => {
+    const mine = g.modules.filter(m => m.layer === i).sort((a, b) => a.label.localeCompare(b.label));
+    return mine.length ? `<h3>${esc(layer.name)}</h3><p>${esc(layer.note)}</p><ul class="rows">${mine.map(m =>
+      `<li>${row(m.id)}${m.files.length > 1 && !m.summary ? '' : does(m.summary)}</li>${inside(m)}`).join('')}</ul>` : '';
+  }).join('');
+  const views = () => `<div class="seg views">${[['overview', 'overview'], ['files', 'what each file does']].map(([v, name]) =>
+    `<button data-view="${v}" aria-pressed="${state.view === v}">${name}</button>`).join('')}</div>`;
+  const overview = () => {
+    const climbs = g.tangles.filter(e => e.kind === 'climbs').length, circles = g.tangles.length - climbs;
+    const biggest = Math.max(0, ...g.loops.map(l => l.length));
+    return `<h2>${esc(g.name)}</h2>
+      <p class="say">${count(g.modules.length, 'module')}, ${count(g.edges.length, 'line')}, ${count(g.tangles.length, 'tangle')}.</p>
+      <p>A line runs from a module down to what it needs. ${g.tangles.length
+        ? `The coral ones tangle: ${climbs} climb to a higher layer and ${circles} close a loop inside one.${biggest ? ` In all, ${biggest} modules can reach each other in a circle, so none of them changes alone.` : ''}`
+        : 'Nothing climbs and nothing loops.'}</p>
+      ${g.tangles.length ? `<h3>tangles, by what they pull on</h3><ul class="rows">${tangleList()}</ul>` : ''}
+      <h3>lines between layers</h3>${matrix()}
+      <h3>most needed <span>used directly by</span></h3><ul class="rows">${top(g.users)}</ul>
+      <h3>widest reach <span>a change can touch</span></h3><ul class="rows">${top(g.above)}</ul>
+      <h3>heaviest <span>needs, all the way down</span></h3><ul class="rows">${top(g.below)}</ul>`;
+  };
+  const detail = id => {
+    const m = g.byId[id];
+    const list = (near, far) => g.edges.filter(e => e[near] === id).sort((a, b) => (a.kind === 'clean') - (b.kind === 'clean'))
+      .map(e => `<li>${row(e[far], e.kind === 'clean' ? (e.types ? 'types' : '') : e.kind === 'climbs' ? 'climbs' : 'loops', e.kind === 'clean' ? '' : 'bad')}<span class="at">${e.at.slice(0, 3).map(esc).join('<br>')}${e.at.length > 3 ? `<br>and ${e.at.length - 3} more` : ''}</span></li>`).join('') || '<li>nothing</li>';
+    return `<button class="close" data-close>close</button>
+      <h2>${esc(m.label)}</h2>
+      <p class="kind" style="${hue(m.layer)}">${esc(g.layers[m.layer].name)} · ${count(m.lines, 'line')} of code</p>
+      ${m.summary ? `<p class="say">${esc(m.summary)}</p>` : m.files.length > 1 ? '' : does('')}
+      <p>A change here can touch ${count(g.above[id].size, 'module')}. It rests on ${g.below[id].size}.</p>
+      ${m.files.length > 1 ? `<h3>holds <span>${m.files.length} files</span></h3><ul class="rows">${inside(m)}</ul>` : ''}
+      <h3>needs <span>${g.needs[id].length}</span></h3><ul class="rows">${list('from', 'to')}</ul>
+      <h3>needed by <span>${g.users[id].length}</span></h3><ul class="rows">${list('to', 'from')}</ul>`;
+  };
+  const tell = () => { side.innerHTML = picked ? detail(picked) : `<button class="close" data-close id="shut">close</button>${views()}${state.view === 'files' ? files() : overview()}`; side.scrollTop = 0; shutOnlyWhenNarrow(); };
+  const shutOnlyWhenNarrow = () => { const b = $('shut'); if (b) b.hidden = innerWidth > 1000; };
+
+  // Camera: glides on the spec graph's curve, so the canvas never jumps.
+  const view = {x: 0, y: 0, k: 1};
+  const apply = () => {
+    world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`;
+    canvas.style.backgroundSize = `${24 * view.k}px ${24 * view.k}px`;
+    canvas.style.backgroundPosition = `${view.x}px ${view.y}px`;
+  };
+  let gliding = 0;
+  const stopGlide = () => cancelAnimationFrame(gliding);
+  const glide = (to, ms = 560) => {
+    stopGlide();
+    if (calm || !ms) { Object.assign(view, to); apply(); return; }
+    const from = {...view}, start = performance.now();
+    const frame = now => {
+      const t = Math.min(1, Math.max(0, now - start) / ms), e = 1 - (1 - t) ** 4;
+      for (const key of ['x', 'y', 'k']) view[key] = from[key] + (to[key] - from[key]) * e;
+      apply();
+      if (t < 1) gliding = requestAnimationFrame(frame);
+    };
+    gliding = requestAnimationFrame(frame);
+  };
+  const zoom = k => Math.min(2.5, Math.max(.2, k));
+  const zoomTo = (px, py, factor) => {
+    const k = zoom(view.k * factor);
+    return {k, x: px - (px - view.x) * (k / view.k), y: py - (py - view.y) * (k / view.k)};
+  };
+  const fit = ms => {
+    const last = bands.at(-1);
+    if (!last) return;
+    const head = innerWidth > 760 ? 76 : 122, W = canvas.clientWidth, H = canvas.clientHeight - head - 20, tall = last.y + last.h;
+    // On a phone the whole graph would be too small to read, so start at its top and let people pan.
+    const k = zoom(Math.max(W < 760 ? .55 : 0, Math.min(1.1, (W - 32) / WIDTH, H / tall)));
+    glide({k, x: Math.max(14, (W - WIDTH * k) / 2), y: head + Math.max(0, (H - tall * k) / 2)}, ms);
+  };
+  // Move only when the picked card is out of sight; its cone is easier to read from a still canvas.
+  const reveal = id => {
+    const p = pos[id];
+    if (!p) return;
+    const x = p.x * view.k + view.x, y = p.y * view.k + view.y;
+    if (x < 10 || y < 80 || x + NW * view.k > canvas.clientWidth - 10 || y + NH * view.k > canvas.clientHeight - 10)
+      glide({k: view.k, x: canvas.clientWidth / 2 - (p.x + NW / 2) * view.k, y: canvas.clientHeight / 2 - (p.y + NH / 2) * view.k});
+  };
+
+  const show = () => {
+    const name = location.hash.slice(1);
+    const home = graphs.find(x => x.modules.some(m => m.slug === name)) ?? g;
+    const moved = home !== g;
+    g = home;
+    picked = g.modules.find(m => m.slug === name)?.id ?? null;
+    if (moved) state.hidden.clear();
+    if (picked) state.hidden.delete(g.byId[picked].layer);
+    render(); tell();
+    if (moved) fit();
+    if (picked) { side.classList.add('open'); if (!moved) reveal(picked); }
+  };
+  const open = id => { hidePop(); location.hash = g.byId[id].slug; };
+  const close = () => {
+    side.classList.remove('open');
+    if (location.hash) { history.replaceState(null, '', location.pathname + location.search); show(); }
+  };
+
+  const pointers = new Map();
+  let press = null;
+  canvas.addEventListener('pointerdown', e => {
+    stopGlide(); hidePop();
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    press = pointers.size === 1 ? {x: e.clientX, y: e.clientY, node: e.target.closest('.node'), moved: false} : null;
+  });
+  canvas.addEventListener('pointermove', e => {
+    const last = pointers.get(e.pointerId);
+    if (!last) return;
+    const now = {x: e.clientX, y: e.clientY};
+    if (pointers.size === 2) {
+      const spread = () => { const [a, b] = [...pointers.values()]; return {d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}; };
+      const before = spread();
+      pointers.set(e.pointerId, now);
+      const after = spread();
+      Object.assign(view, zoomTo(after.x, after.y, after.d / before.d));
+      apply();
+      return;
+    }
+    pointers.set(e.pointerId, now);
+    if (press && Math.hypot(now.x - press.x, now.y - press.y) > 4) press.moved = true;
+    if (!press?.moved) return;
+    canvas.classList.add('drag');
+    view.x += now.x - last.x;
+    view.y += now.y - last.y;
+    apply();
+  });
+  const release = e => {
+    pointers.delete(e.pointerId);
+    canvas.classList.remove('drag');
+    if (press && !press.moved && e.type === 'pointerup') press.node ? open(press.node.dataset.id) : close();
+    press = null;
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault(); stopGlide(); hidePop();
+    if (e.ctrlKey || e.metaKey) Object.assign(view, zoomTo(e.clientX, e.clientY, Math.exp(-e.deltaY / 200)));
+    else { view.x -= e.deltaX; view.y -= e.deltaY; }
+    apply();
+  }, {passive: false});
+
+  let popTimer = 0;
+  const hidePop = () => { clearTimeout(popTimer); pop.classList.remove('open'); };
+  $('nodes').addEventListener('pointerover', e => {
+    const n = e.target.closest('.node');
+    if (!n || e.pointerType !== 'mouse' || press?.moved || n.dataset.id === picked) return;
+    clearTimeout(popTimer);
+    popTimer = setTimeout(() => {
+      if (!n.isConnected) return;
+      const id = n.dataset.id, bad = g.tangles.filter(t => t.from === id);
+      pop.innerHTML = `<b>${esc(g.byId[id].label)}</b>${g.byId[id].summary ? `<p class="say">${esc(g.byId[id].summary)}</p>` : ''}<p>needs ${g.needs[id].length} · needed by ${g.users[id].length} · a change can touch ${g.above[id].size}</p>${bad.length ? `<p>tangles with ${bad.map(t => esc(g.byId[t.to].label)).join(', ')}</p>` : ''}`;
+      const r = n.getBoundingClientRect();
+      pop.style.left = (r.right + 282 < canvas.clientWidth ? r.right + 12 : Math.max(8, r.left - 282)) + 'px';
+      pop.style.top = Math.max(8, Math.min(innerHeight - pop.offsetHeight - 8, r.top)) + 'px';
+      pop.classList.add('open');
+    }, 260);
+  });
+  $('nodes').addEventListener('pointerout', e => { if (!e.relatedTarget?.closest?.('.node')) hidePop(); });
+  $('nodes').addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    open(e.target.closest('.node').dataset.id);
+  });
+
+  side.addEventListener('click', e => {
+    const go = e.target.closest('[data-go]');
+    if (go) open(go.dataset.go);
+    const view = e.target.closest('[data-view]');
+    if (view) { state.view = view.dataset.view; tell(); }
+    if (e.target.closest('[data-close]')) close();
+  });
+  $('graphs').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    g = graphs[b.dataset.i];
+    state.hidden.clear(); $('find').value = '';
+    history.replaceState(null, '', location.pathname + location.search);
+    show(); fit();
+  });
+
+  const menu = $('menu'), filter = $('filter');
+  const toggleMenu = shown => { menu.classList.toggle('open', shown); filter.setAttribute('aria-expanded', shown); };
+  filter.onclick = () => toggleMenu(!menu.classList.contains('open'));
+  menu.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.layer) {
+      const i = +b.dataset.layer;
+      state.hidden.has(i) ? state.hidden.delete(i) : state.hidden.add(i);
+    } else state[b.parentElement.dataset.key] = b.dataset.v;
+    render();
+  });
+  document.addEventListener('pointerdown', e => { if (!menu.contains(e.target) && e.target !== filter) toggleMenu(false); });
+
+  $('find').addEventListener('input', paint);
+  $('find').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const wanted = e.target.value.trim().toLowerCase(), hit = wanted && (g.modules.find(m => m.label.toLowerCase().includes(wanted)) ?? g.modules.find(m => matches(m, wanted)));
+    if (hit) { e.target.value = ''; e.target.blur(); open(hit.id); }
+  });
+  $('fit').onclick = () => fit();
+  const zoomBy = factor => glide(zoomTo(canvas.clientWidth / 2, innerHeight / 2, factor), 320);
+  $('zin').onclick = () => zoomBy(1.25);
+  $('zout').onclick = () => zoomBy(.8);
+  $('more').onclick = () => { close(); side.classList.add('open'); };
+  addEventListener('keydown', e => {
+    if (e.key === '/' && e.target !== $('find')) { e.preventDefault(); $('find').focus(); }
+    if (e.key === 'Escape') { $('find').value = ''; toggleMenu(false); close(); paint(); }
+  });
+  addEventListener('hashchange', show);
+  addEventListener('resize', () => { shutOnlyWhenNarrow(); fit(0); });
+
+  // Toolbar light, as in the spec graph: it rests under the button you reach for,
+  // and the solid buttons around it cast shadows.
+  const glow = $('glow'), tools = $('tools'), gx = glow.getContext('2d');
+  const SCALE = .5, SAMPLES = 6, REACH = 70;
+  const light = {x: 0, y: 0, power: 0, target: null};
+  const crosses = (x0, y0, x1, y1, r) => {
+    let t0 = 0, t1 = 1;
+    for (const [p, q] of [[x0 - x1, x0 - r.l], [x1 - x0, r.r - x0], [y0 - y1, y0 - r.t], [y1 - y0, r.b - y0]]) {
+      if (p === 0) { if (q < 0) return false; continue; }
+      const t = q / p;
+      if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+      else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+    return true;
+  };
+  const drawGlow = () => {
+    const box = glow.getBoundingClientRect(), W = Math.ceil(box.width * SCALE), H = Math.ceil(box.height * SCALE);
+    if (glow.width !== W || glow.height !== H) { glow.width = W; glow.height = H; }
+    const img = gx.createImageData(W, H);
+    if (light.power > .01) {
+      const lx = (light.x - box.left) * SCALE, ly = (light.y - box.top) * SCALE, reach = REACH * SCALE;
+      const walls = [...tools.querySelectorAll('button,input')].map(b => b.getBoundingClientRect())
+        .map(r => ({l: (r.left - box.left) * SCALE, r: (r.right - box.left) * SCALE, t: (r.top - box.top) * SCALE, b: (r.bottom - box.top) * SCALE}))
+        .filter(o => lx < o.l || lx > o.r || ly < o.t || ly > o.b);
+      const [cr, cg, cb] = getComputedStyle(glow).color.match(/\d+/g).map(Number);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const fall = Math.max(0, 1 - Math.hypot(x - lx, (y - ly) * 1.3) / reach);
+        if (!fall) continue;
+        let seen = 0;
+        for (let s = 0; s < SAMPLES; s++) {
+          const a = s / SAMPLES * 6.283;
+          if (!walls.some(o => crosses(x, y, lx + Math.cos(a) * 3, ly + Math.sin(a) * 3, o))) seen++;
+        }
+        img.data.set([cr, cg, cb, 190 * light.power * fall * fall * (seen / SAMPLES)], (y * W + x) * 4);
+      }
+    }
+    gx.putImageData(img, 0, 0);
+  };
+  let running = false;
+  const step = () => {
+    const t = light.target, near = calm || light.power < .02 ? 1 : .3;
+    if (t) { light.x += (t.x - light.x) * near; light.y += (t.y - light.y) * near; }
+    light.power += ((t ? 1 : 0) - light.power) * (calm ? 1 : .18);
+    drawGlow();
+    running = !!t || light.power > .01;
+    if (running) requestAnimationFrame(step);
+  };
+  const aim = el => {
+    const r = el?.getBoundingClientRect();
+    light.target = r ? {x: r.left + r.width / 2, y: r.top + r.height / 2} : null;
+    if (!running) { running = true; requestAnimationFrame(step); }
+  };
+  tools.addEventListener('pointerover', e => { const b = e.target.closest('button'); if (b) aim(b); });
+  tools.addEventListener('pointerleave', () => aim(null));
+  tools.addEventListener('focusin', e => aim(e.target));
+  tools.addEventListener('focusout', () => aim(null));
+
+  show();
+  fit(0);
+}
+</script>
+</body>
+</html>
