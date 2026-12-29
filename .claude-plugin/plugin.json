@@ -17,6 +17,7 @@
     "product"
   ],
   "skills": [
+    "./skills/engineering/auth-graph",
     "./skills/engineering/code-like-art",
     "./skills/engineering/eib2m",
     "./skills/engineering/slopgraph",
