@@ -73,6 +73,7 @@ Not skills: reference material that [apply-rubric](./skills/productivity/apply-r
 - **[code](./rubrics/code.md)**: Code, from a diff to a module: correctness, verification, design, readability, robustness, fit with the codebase.
 - **[writing](./rubrics/writing.md)**: Prose such as essays, emails, READMEs and reports.
 - **[design](./rubrics/design.md)**: Interfaces, pages, slides and graphics: task fit, hierarchy, usability, accessibility, visual craft, character.
+- **[dejunk-ui](./rubrics/dejunk-ui.md)**: Interfaces, judged by what should not be on them: filler copy around the content, numbers the screen already shows, loose buttons that belong in a menu, and the cognitive load of the whole view.
 - **[prd](./rubrics/prd.md)**: Product requirements documents: problem clarity, requirement quality, coverage, honesty about unknowns, traceability.
 
 ## Adding a skill
