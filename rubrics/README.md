@@ -21,6 +21,7 @@ The tiers are qualitative on purpose. A descriptor is an anchor to judge the wor
 - **[code](./code.md)**: Code, from a diff to a module. Correctness, verification, design, readability, robustness, fit with the codebase.
 - **[writing](./writing.md)**: Prose, such as essays, emails, READMEs and reports. Audience fit, substance, structure, sentence craft, economy.
 - **[design](./design.md)**: Interfaces, pages, slides and graphics. Task fit, hierarchy and cognitive load, usability, accessibility, visual craft, character.
+- **[dejunk-ui](./dejunk-ui.md)**: Interfaces, judged by what should not be on them. Filler copy, duplicated numbers, loose buttons that belong in a filter, dropdown or ellipsis menu, and cognitive load.
 - **[prd](./prd.md)**: Product requirements documents. Problem clarity, requirement quality, coverage, honesty about unknowns, traceability.
 
 ## Using one
